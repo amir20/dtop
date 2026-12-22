@@ -1,7 +1,9 @@
 use ansi_to_tui::IntoText;
+use bollard::container::LogOutput;
+use bollard::errors::Error as BollardError;
 use bollard::query_parameters::LogsOptions;
 use chrono::{DateTime, Utc};
-use futures_util::stream::StreamExt;
+use futures_util::stream::{Stream, StreamExt};
 use ratatui::text::{Line, Span, Text};
 
 use crate::core::types::{AppEvent, ContainerKey, EventSender};
@@ -15,6 +17,56 @@ pub const TIMESTAMP_COLUMNS: usize = 20;
 /// Backoff while waiting to re-open a follow stream, as for stats streams
 const INITIAL_FOLLOW_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_FOLLOW_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Reads a Docker log stream line by line.
+///
+/// A container with a TTY has unframed output, which bollard hands over as it
+/// arrives (`LogOutput::Console`): one chunk can hold many lines, or end partway
+/// through one. Without a TTY each item is already a single log message.
+struct LogLines<S> {
+    stream: S,
+    /// Unframed output not returned yet
+    buffer: Vec<u8>,
+    /// How much of `buffer` is known to hold no newline
+    scanned: usize,
+}
+
+impl<S: Stream<Item = Result<LogOutput, BollardError>> + Unpin> LogLines<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+            scanned: 0,
+        }
+    }
+
+    async fn next(&mut self) -> Option<Result<String, BollardError>> {
+        loop {
+            if let Some(i) = self.buffer[self.scanned..].iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.buffer.drain(..=self.scanned + i).collect();
+                self.scanned = 0;
+                return Some(Ok(to_line(&line)));
+            }
+            self.scanned = self.buffer.len();
+
+            match self.stream.next().await {
+                Some(Ok(LogOutput::Console { message })) => self.buffer.extend_from_slice(&message),
+                Some(Ok(output)) => return Some(Ok(to_line(output.as_ref()))),
+                Some(Err(e)) => return Some(Err(e)),
+                // The last line may have no newline
+                None if self.buffer.is_empty() => return None,
+                None => {
+                    self.scanned = 0;
+                    return Some(Ok(to_line(&std::mem::take(&mut self.buffer))));
+                }
+            }
+        }
+    }
+}
+
+fn to_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace('\r', "")
+}
 
 /// A parsed log entry with timestamp and ANSI-parsed content
 #[derive(Clone, Debug)]
@@ -233,14 +285,13 @@ pub async fn fetch_older_logs(
             ..Default::default()
         });
 
-        let mut log_stream = host.docker.logs(&container_id, options);
+        let mut log_stream = LogLines::new(host.docker.logs(&container_id, options));
         let mut batch_logs = Vec::new();
 
         // Collect logs within the time window
         while let Some(log_result) = log_stream.next().await {
             match log_result {
-                Ok(log_output) => {
-                    let log_line = log_output.to_string().replace('\r', "");
+                Ok(log_line) => {
                     // Strictly older: a distinct line stamped with exactly the
                     // boundary line's nanosecond would be skipped. Docker's
                     // nanosecond stamps make that vanishingly rare; accepted.
@@ -324,15 +375,14 @@ pub async fn stream_container_logs(host: DockerHost, container_id: String, tx: E
         ..Default::default()
     });
 
-    let mut historical_stream = host.docker.logs(&container_id, historical_options);
+    let mut historical_stream = LogLines::new(host.docker.logs(&container_id, historical_options));
     let mut historical_logs = Vec::new();
     let mut last_timestamp: Option<DateTime<Utc>> = None;
 
     // Collect initial batch of logs
     while let Some(log_result) = historical_stream.next().await {
         match log_result {
-            Ok(log_output) => {
-                let log_line = log_output.to_string().replace('\r', "");
+            Ok(log_line) => {
                 if let Some(log_entry) = LogEntry::parse(&log_line) {
                     last_timestamp = Some(log_entry.timestamp);
                     historical_logs.push(log_entry);
@@ -381,12 +431,11 @@ pub async fn stream_container_logs(host: DockerHost, container_id: String, tx: E
             ..Default::default()
         });
 
-        let mut log_stream = host.docker.logs(&container_id, streaming_options);
+        let mut log_stream = LogLines::new(host.docker.logs(&container_id, streaming_options));
 
         while let Some(log_result) = log_stream.next().await {
             match log_result {
-                Ok(log_output) => {
-                    let log_line = log_output.to_string().replace('\r', "");
+                Ok(log_line) => {
                     if let Some(log_entry) = LogEntry::parse(&log_line)
                         && shown_until.is_none_or(|last| log_entry.timestamp > last)
                     {
@@ -456,6 +505,24 @@ pub async fn stream_container_logs(host: DockerHost, container_id: String, tx: E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unframed (TTY) output arrives in arbitrary chunks: several lines in one,
+    /// or a line, even a character, split across two
+    #[tokio::test]
+    async fn test_unframed_chunks_are_split_into_lines() {
+        let chunks = ["one\r\ntwo\r\nthr".as_bytes(), b"ee \xc3", b"\xa9\r\nlast"];
+        let mut lines = LogLines::new(futures_util::stream::iter(chunks.map(|chunk| {
+            Ok(LogOutput::Console {
+                message: chunk.to_vec().into(),
+            })
+        })));
+
+        let mut read = Vec::new();
+        while let Some(line) = lines.next().await {
+            read.push(line.unwrap());
+        }
+        assert_eq!(read, ["one\n", "two\n", "three é\n", "last"]);
+    }
 
     fn plain(line: &Line) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()

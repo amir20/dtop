@@ -53,7 +53,8 @@ struct Script {
 
 /// Serves `/containers/{id}/logs` from `history`, plus `live` appended to a
 /// `follow=true` response, applying dockerd's `since`/`until`/`tail` rules.
-/// Inspect reports the container running.
+/// Inspect reports the container running. Lines are unframed, so the content type is
+/// the one Docker sends for a TTY container (bollard picks the framing from it).
 struct FakeLogs {
     path: PathBuf,
     task: JoinHandle<()>,
@@ -162,8 +163,7 @@ async fn serve(mut stream: UnixStream, script: Arc<Script>) {
         let body: String = lines.into_iter().map(line).collect();
 
         if follow || script.broken {
-            let head =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
             let chunk = format!("{:x}\r\n{body}\r\n", body.len());
             if stream.write_all(head.as_bytes()).await.is_err()
                 || (!body.is_empty() && stream.write_all(chunk.as_bytes()).await.is_err())
@@ -187,7 +187,7 @@ async fn serve(mut stream: UnixStream, script: Arc<Script>) {
         }
 
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         if stream.write_all(response.as_bytes()).await.is_err() {
