@@ -168,29 +168,31 @@ pub async fn connect_and_verify_host(host_config: &HostConfig) -> Result<DockerH
         HashMap::new()
     };
 
-    // Create host ID and DockerHost instance
-    let host_id = host_display_id(host_config);
-    let docker_host = DockerHost::new(
-        host_id,
-        docker,
-        host_config.dozzle.clone(),
-        filters,
-        is_local_spec(host_spec),
-    )
-    .with_ssh(ssh)
-    .with_spec(host_spec);
+    // Verify the connection works by agreeing on an API version, with a timeout.
+    // Bollard sends the version a client was created with as a `/vX.Y` path prefix,
+    // and a daemon older than bollard's default rejects every such request.
+    debug!("Negotiating API version with host: {}", host_spec);
+    let connect_timeout = Duration::from_secs(10);
 
-    // Verify the connection actually works by pinging Docker with timeout
-    debug!("Pinging Docker daemon at host: {}", host_spec);
-    let ping_timeout = Duration::from_secs(10);
-
-    match tokio::time::timeout(ping_timeout, docker_host.docker.ping()).await {
-        Ok(Ok(_)) => {
-            debug!("Successfully pinged Docker daemon at host: {}", host_spec);
-            Ok(docker_host)
+    match tokio::time::timeout(connect_timeout, docker.negotiate_version()).await {
+        Ok(Ok(docker)) => {
+            debug!(
+                "Connected to Docker daemon at host: {} (API {})",
+                host_spec,
+                docker.client_version()
+            );
+            Ok(DockerHost::new(
+                host_display_id(host_config),
+                docker,
+                host_config.dozzle.clone(),
+                filters,
+                is_local_spec(host_spec),
+            )
+            .with_ssh(ssh)
+            .with_spec(host_spec))
         }
         Ok(Err(e)) => {
-            debug!("Ping error details: {:?}", e);
+            debug!("Connection error details: {:?}", e);
             debug!("Error source chain:");
             for (level, err) in std::iter::successors(std::error::Error::source(&e), |e| {
                 std::error::Error::source(*e)
@@ -200,11 +202,11 @@ pub async fn connect_and_verify_host(host_config: &HostConfig) -> Result<DockerH
                 debug!("  Level {}: {}", level + 1, err);
             }
             Err(format!(
-                "Docker daemon ping failed for host '{host_spec}': {e}"
+                "Docker daemon connection failed for host '{host_spec}': {e}"
             ))
         }
         Err(_) => Err(format!(
-            "Docker daemon ping timeout for host '{host_spec}' (>10s)"
+            "Docker daemon connection timeout for host '{host_spec}' (>10s)"
         )),
     }
 }
@@ -255,6 +257,50 @@ pub fn create_host_id(host_spec: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon older than bollard's default API version answers 400 to any
+    /// request with a newer `/vX.Y` prefix, so the client must negotiate down.
+    #[tokio::test]
+    async fn connects_to_a_daemon_older_than_bollard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let daemon = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let (status, body) = match request.split_whitespace().nth(1).unwrap() {
+                    "/version" => ("200 OK", r#"{"ApiVersion":"1.44"}"#),
+                    "/v1.44/_ping" => ("200 OK", "OK"),
+                    _ => (
+                        "400 Bad Request",
+                        r#"{"message":"client version is too new"}"#,
+                    ),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let host = connect_and_verify_host(&HostConfig {
+            host: format!("tcp://{addr}"),
+            name: None,
+            dozzle: None,
+            filter: None,
+        })
+        .await
+        .expect("connect to an older daemon");
+        host.docker.ping().await.expect("later requests work too");
+        daemon.abort();
+    }
 
     #[test]
     fn test_host_display_id_prefers_name() {

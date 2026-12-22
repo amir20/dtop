@@ -763,6 +763,7 @@ impl DockerHost {
         self.docker
             .start_container(container_id, Some(options))
             .await
+            .map(|_| ())
             .map_err(|e| format!("Failed to start container: {e}"))
     }
 
@@ -778,6 +779,7 @@ impl DockerHost {
         self.docker
             .stop_container(container_id, Some(options))
             .await
+            .map(|_| ())
             .map_err(|e| format!("Failed to stop container: {e}"))
     }
 
