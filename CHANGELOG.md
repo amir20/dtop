@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.11.5] - 2026-12-24
+
+### Bug Fixes
+
+- *(deps)* Update rust crate ansi-to-tui to v9 (#458)
+- *(deps)* Update rust crate bollard to 0.22.0 (#461)
+
 ## [0.11.4] - 2026-11-26
 
 ### Features
@@ -12,6 +19,7 @@ All notable changes to this project will be documented in this file.
 ### Bug Fixes
 
 - Audit fixes across docker, core and UI/CLI (#456)
+- *(release)* Build aarch64-apple-darwin on macos-15 (#457)
 
 ## [0.11.3] - 2026-11-12
 
