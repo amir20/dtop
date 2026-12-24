@@ -24,7 +24,7 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        version = "0.11.4";
+        version = "0.11.5";
 
         # Binary release configuration
         platformMap = {
@@ -35,10 +35,10 @@
         };
 
         hashes = {
-          "x86_64-linux" = "sha256-/aLnQ03oA5xzz8zERmJ1AJX33apK6H9kXZbp1v5o6tE=";
-          "aarch64-linux" = "sha256-997hYyju1YFxAyFIxzJ+HoLvGITtGpsP3913JGMNLF4=";
-          "x86_64-darwin" = "sha256-S4ia3TaUSUebcBTp2u2XuMbBTFIiWLWfAxdIITSbXGo=";
-          "aarch64-darwin" = "sha256-QOlZIRd741zXdDMqICE+c+Hs1y3fCWzPUliChiIHAOU=";
+          "x86_64-linux" = "sha256-h9tP7V+HHewIn3XQ0bkWTgFTV7e1amjsCzeJR3Kckjs=";
+          "aarch64-linux" = "sha256-qRE9Sk6z6envmsZoYGcQ8d0zfaYBVS1FDxjPdt4zK5A=";
+          "x86_64-darwin" = "sha256-rsxw2zl8iYjnUzJTFyR1b+za4WzPS8Y2wT9oxEbDLOE=";
+          "aarch64-darwin" = "sha256-8UwBbg1Wmpzs0VxAcAkT0AbKPRvEcpw4FtKJc24gkAQ=";
         };
 
         platform = platformMap.${system} or (throw "Unsupported system: ${system}");
