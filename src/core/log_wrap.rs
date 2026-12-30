@@ -14,7 +14,8 @@ const SPACES: &str = "                                ";
 /// Calls `on_break` with the byte offset (into the line's concatenated spans)
 /// where each wrapped row after the first starts.
 fn for_each_break(line: &Line, width: usize, indent: usize, mut on_break: impl FnMut(usize)) {
-    if width == 0 {
+    // No character is wider than its bytes, so a line this short fits one row
+    if width == 0 || line.spans.iter().map(|s| s.content.len()).sum::<usize>() <= width {
         return;
     }
     let continuation = width.saturating_sub(indent).max(1);

@@ -285,6 +285,34 @@ async fn older_logs_stay_paged_at_the_container_start() {
     assert_eq!(fetch(3).await, (vec![1, 2], false));
 }
 
+/// History far older than the loaded lines (a burst after a year of silence) is
+/// found, however short the time the loaded page took.
+#[tokio::test]
+async fn older_logs_are_found_across_a_long_silence() {
+    let fake = FakeLogs::start("logs-silence", (1..=5).collect(), vec![]);
+    let (tx, mut rx) = mpsc::channel(100);
+    let burst = Utc.timestamp_opt(SECOND + 365 * 86_400, 0).unwrap();
+
+    fetch_older_logs(
+        fake.host(),
+        "abc".to_string(),
+        burst,
+        burst + chrono::Duration::seconds(2),
+        Some(Utc.timestamp_opt(SECOND - 60, 0).unwrap()),
+        1000,
+        tx,
+    )
+    .await;
+
+    let Ok(Some(AppEvent::LogBatchPrepend(_, batch, has_more))) =
+        tokio::time::timeout(TIMEOUT, rx.recv()).await
+    else {
+        panic!("no batch sent");
+    };
+    assert_eq!(numbers(&batch), [1, 2, 3, 4, 5]);
+    assert!(!has_more, "the window reached the container's start");
+}
+
 /// The follow stream ends when the container stops; once it runs again the
 /// stream is re-opened from the last line shown, without repeating it.
 #[tokio::test]

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
@@ -10,9 +12,22 @@ enum JsonValueType {
     Number(String),
     Bool(bool),
     Null,
+    /// `{}` or `[]`
+    Empty(&'static str),
 }
 
 impl JsonValueType {
+    /// The value as span content, without copying it
+    fn into_text(self) -> Cow<'static, str> {
+        match self {
+            JsonValueType::String(s) | JsonValueType::Number(s) => s.into(),
+            JsonValueType::Bool(true) => "true".into(),
+            JsonValueType::Bool(false) => "false".into(),
+            JsonValueType::Null => "null".into(),
+            JsonValueType::Empty(s) => s.into(),
+        }
+    }
+
     /// Get the string representation of the value
     fn as_str(&self) -> &str {
         match self {
@@ -20,6 +35,7 @@ impl JsonValueType {
             JsonValueType::Bool(true) => "true",
             JsonValueType::Bool(false) => "false",
             JsonValueType::Null => "null",
+            JsonValueType::Empty(s) => s,
         }
     }
 }
@@ -35,30 +51,30 @@ pub fn format_json_as_text(json_value: &serde_json::Value) -> Text<'static> {
     // Create colored spans for each key=value pair
     let mut spans = Vec::new();
 
-    for (key, value_type) in flattened.iter() {
+    for (key, value_type) in flattened {
+        // Calculate padding to nearest multiple of 5, with at least 1 space
+        // For example: length 13 -> pad to 15 (add 2 spaces)
+        //              length 10 -> pad to 15 (add 5 spaces, not 0)
+        let field_len = key.len() + 1 + value_type.as_str().len(); // +1 for "="
+        let padding = 5 - field_len % 5;
+
         spans.push(Span::styled(
-            key.clone(),
+            key,
             Style::default()
                 .fg(colors.json_key)
                 .add_modifier(Modifier::BOLD),
         ));
 
         spans.push(Span::styled(
-            "=".to_string(),
+            "=",
             Style::default().fg(colors.json_punctuation),
         ));
 
         // Value color based on type (no parsing needed!)
-        let value_style = get_value_style(value_type, &colors);
-        spans.push(Span::styled(value_type.as_str().to_string(), value_style));
+        let value_style = get_value_style(&value_type, &colors);
+        spans.push(Span::styled(value_type.into_text(), value_style));
 
-        // Calculate padding to nearest multiple of 5, with at least 1 space
-        // For example: length 13 -> pad to 15 (add 2 spaces)
-        //              length 10 -> pad to 15 (add 5 spaces, not 0)
-        let field_len = key.len() + 1 + value_type.as_str().len(); // +1 for "="
-        let next_multiple = ((field_len / 5) + 1) * 5; // Always round up to next multiple
-        let padding = next_multiple - field_len;
-        spans.push(Span::raw(" ".repeat(padding)));
+        spans.push(Span::raw(&"     "[..padding]));
     }
 
     Text::from(Line::from(spans))
@@ -67,11 +83,23 @@ pub fn format_json_as_text(json_value: &serde_json::Value) -> Text<'static> {
 /// Determine the style for a value based on its type
 fn get_value_style(value_type: &JsonValueType, colors: &LogColors) -> Style {
     match value_type {
-        JsonValueType::Null => Style::default().fg(colors.json_null),
+        JsonValueType::Null | JsonValueType::Empty(_) => Style::default().fg(colors.json_null),
         JsonValueType::Bool(true) => Style::default().fg(colors.json_true),
         JsonValueType::Bool(false) => Style::default().fg(colors.json_false),
         JsonValueType::Number(_) => Style::default().fg(colors.json_number),
         JsonValueType::String(_) => Style::default().fg(colors.json_string),
+    }
+}
+
+/// Shows line breaks and tabs inside a string as `\n`, `\r` and `\t`. A terminal
+/// cell can't hold them, so ratatui would drop them and join the words around them.
+fn escape_controls(s: &str) -> String {
+    if s.contains(['\n', '\r', '\t']) {
+        s.replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    } else {
+        s.to_string()
     }
 }
 
@@ -81,6 +109,12 @@ fn flatten_json(prefix: &str, value: &serde_json::Value) -> Vec<(String, JsonVal
     let mut result = Vec::new();
 
     match value {
+        serde_json::Value::Object(map) if map.is_empty() => {
+            result.push((prefix.to_string(), JsonValueType::Empty("{}")));
+        }
+        serde_json::Value::Array(arr) if arr.is_empty() => {
+            result.push((prefix.to_string(), JsonValueType::Empty("[]")));
+        }
         serde_json::Value::Object(map) => {
             for (key, val) in map {
                 let new_prefix = if prefix.is_empty() {
@@ -100,7 +134,7 @@ fn flatten_json(prefix: &str, value: &serde_json::Value) -> Vec<(String, JsonVal
         _ => {
             // Leaf value - capture type information
             let value_type = match value {
-                serde_json::Value::String(s) => JsonValueType::String(s.clone()),
+                serde_json::Value::String(s) => JsonValueType::String(escape_controls(s)),
                 serde_json::Value::Number(n) => JsonValueType::Number(n.to_string()),
                 serde_json::Value::Bool(b) => JsonValueType::Bool(*b),
                 serde_json::Value::Null => JsonValueType::Null,

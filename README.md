@@ -202,8 +202,8 @@ Options:
             id, name, label, status, ancestor, before, since,
             volume, network, publish, expose, health, exited
 
-          Note: Some filters only work with container listing, not events.
-          Warnings will be shown if a filter is incompatible with events.
+          Note: status, health and exited apply when the list is loaded; a
+          container that changes later stays listed.
 
   -a, --all
           Show all containers (default shows only running containers)

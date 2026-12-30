@@ -26,6 +26,9 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
 
 const CONTAINER_ID: &str = "abcdef123456";
 
+/// A container whose inspect fails, as when the daemon is overloaded
+const BUSY_ID: &str = "bbbbbb123456";
+
 /// One stats sample. `pids_stats.current` is the assertion handle: it is a raw
 /// counter, so a value arriving intact proves a real sample was parsed rather
 /// than a default-filled [`crate::core::types::ContainerStats`].
@@ -117,6 +120,14 @@ async fn handle_connection(mut stream: UnixStream, stats_requests: Arc<AtomicUsi
             return;
         }
 
+        if path.contains(BUSY_ID) {
+            let head = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+            if stream.write_all(head).await.is_err() {
+                return;
+            }
+            continue;
+        }
+
         // Container inspect: the retry only continues while the container runs.
         let body = if path.contains("/containers/") && path.ends_with("/json") {
             "{\"State\":{\"Running\":true}}".to_string()
@@ -200,6 +211,27 @@ async fn test_stats_stream_reconnects_after_the_daemon_breaks_it() {
         daemon.stats_requests()
     );
 
+    task.abort();
+}
+
+/// A failed inspect doesn't say the container stopped, so it can't end the stats
+#[tokio::test]
+async fn test_stats_stream_reconnects_when_the_inspect_fails() {
+    let path = socket_path("busy");
+    let _daemon = FlakyStatsDaemon::start(&path);
+    let docker = connect_docker(&format!("unix://{}", path.display())).expect("connect");
+    let host = DockerHost::new("fake".to_string(), docker, None, HashMap::new(), false);
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let task = tokio::spawn(stream_container_stats(host, BUSY_ID.to_string(), tx));
+
+    for sample in ["first sample", "sample after the inspect failed"] {
+        let event = tokio::time::timeout(EVENT_TIMEOUT, rx.recv()).await;
+        assert!(
+            matches!(event, Ok(Some(AppEvent::ContainerStat(..)))),
+            "{sample}: {event:?}"
+        );
+    }
     task.abort();
 }
 

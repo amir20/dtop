@@ -17,8 +17,6 @@ use crate::docker::stats::stream_container_stats;
 /// and display only the first 12 characters.
 const SHORT_ID_LEN: usize = 12;
 
-/// Returns the first [`SHORT_ID_LEN`] characters of a container ID, or the whole
-/// ID if it is shorter.
 /// When the container last started. Docker reports a container that never
 /// started as the zero time, `0001-01-01T00:00:00Z`.
 pub(crate) fn started_at(
@@ -31,6 +29,8 @@ pub(crate) fn started_at(
         .filter(|dt| dt.timestamp() > 0)
 }
 
+/// Returns the first [`SHORT_ID_LEN`] characters of a container ID, or the whole
+/// ID if it is shorter.
 fn short_id(id: &str) -> &str {
     id.get(..SHORT_ID_LEN).unwrap_or(id)
 }
@@ -349,6 +349,34 @@ impl DockerHost {
         })
     }
 
+    /// Whether a container that just started belongs in this host's list.
+    ///
+    /// `status`, `health` and `exited` are left out: they describe a moment,
+    /// and only pick what the list starts with.
+    async fn matches_filters(&self, container_id: &str) -> bool {
+        let mut filters = self.filters.clone();
+        filters.retain(|key, _| !matches!(key.as_str(), "status" | "health" | "exited"));
+        if filters.is_empty() {
+            return true;
+        }
+        let options = ListContainersOptions {
+            all: true,
+            filters: Some(filters),
+            ..Default::default()
+        };
+        match self.docker.list_containers(Some(options)).await {
+            Ok(list) => list.iter().any(|c| c.id.as_deref() == Some(container_id)),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to check started container {container_id} on host '{}': {e}",
+                    self.host_id
+                );
+                // A listed container would otherwise stay shown as stopped
+                true
+            }
+        }
+    }
+
     /// Monitors Docker events for container start/stop/die events
     async fn monitor_docker_events(
         &self,
@@ -372,31 +400,10 @@ impl DockerHost {
             ],
         );
 
-        // Merge user-provided filters (only event-compatible ones)
-        for (key, values) in &self.filters {
-            match key.as_str() {
-                // Event-compatible filters
-                "container" | "label" | "image" | "network" | "volume" | "daemon" | "scope"
-                | "node" | "service" | "secret" | "config" | "plugin" => {
-                    filters.insert(key.clone(), values.clone());
-                }
-                // Map container list filters to event filters where possible
-                "id" | "name" => {
-                    // For events, id/name should be mapped to "container" filter
-                    filters
-                        .entry("container".to_string())
-                        .or_default()
-                        .extend(values.clone());
-                }
-                // Warn about incompatible filters
-                _ => {
-                    tracing::warn!(
-                        "Filter '{}' is not supported for Docker events API (host: {}). This filter will only apply to container listing.",
-                        key,
-                        self.host_id
-                    );
-                }
-            }
+        // The one user filter both APIs match the same way. The rest are checked
+        // when a container starts, see `matches_filters`
+        if let Some(labels) = self.filters.get("label") {
+            filters.insert("label".to_string(), labels.clone());
         }
 
         let events_options = EventsOptions {
@@ -418,7 +425,7 @@ impl DockerHost {
                         let action = event.action.unwrap_or_default();
 
                         match action.as_str() {
-                            "start" => {
+                            "start" if self.matches_filters(&container_id).await => {
                                 self.handle_container_start(&container_id, tx, active_containers)
                                     .await;
                             }

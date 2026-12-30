@@ -66,6 +66,13 @@ pub fn render_container_list(
     // Refresh the reusable visible-columns buffer in place (no per-frame alloc),
     // then borrow it for the rest of the render.
     app_state.refresh_visible_columns();
+    drop_columns_that_do_not_fit(
+        &mut app_state.visible_columns_cache,
+        // The block's side padding
+        width.saturating_sub(4),
+        show_host_column,
+        show_progress_bars,
+    );
     let visible_columns = &app_state.visible_columns_cache;
 
     let rows: Vec<Row> = app_state
@@ -472,7 +479,9 @@ fn create_memory_progress_bar(percentage: f64, used: u64, limit: u64, width: usi
     result
 }
 
-/// Returns the status icon and color based on container health (if available) or state
+/// Returns the status icon and color based on a running container's health (if
+/// available) or else its state. One that stopped or is paused keeps its last
+/// health, which no longer says anything about it.
 fn get_status_icon<'a>(
     state: &ContainerState,
     health: &Option<HealthStatus>,
@@ -482,7 +491,9 @@ fn get_status_icon<'a>(
     let fg = |color| Style::default().fg(color);
 
     // Prioritize health status if container has health checks configured
-    if let Some(health_status) = health {
+    if *state == ContainerState::Running
+        && let Some(health_status) = health
+    {
         let icon = styles.icons.health(health_status);
         let style = match health_status {
             HealthStatus::Healthy => fg(theme.health.healthy),
@@ -615,6 +626,31 @@ fn column_constraints(
         .collect()
 }
 
+/// Hides the ID, then Restarts, while the columns don't fit `width`. The layout
+/// would squeeze every column instead, cutting names to a few letters.
+fn drop_columns_that_do_not_fit(
+    columns: &mut Vec<Column>,
+    width: u16,
+    show_host_column: bool,
+    show_progress_bars: bool,
+) {
+    for dropped in [Column::Id, Column::Restarts] {
+        let constraints = column_constraints(columns, show_host_column, show_progress_bars);
+        let gaps = constraints.len().saturating_sub(1) as u16;
+        let needed: u16 = constraints
+            .iter()
+            .map(|constraint| match constraint {
+                Constraint::Length(n) | Constraint::Min(n) => *n,
+                _ => 0,
+            })
+            .sum();
+        if needed + gaps <= width {
+            return;
+        }
+        columns.retain(|column| *column != dropped);
+    }
+}
+
 /// Containers marked for a bulk action: those in the list, and those
 /// filtered out of it
 #[derive(Clone, Copy)]
@@ -667,7 +703,40 @@ fn list_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::types::ColumnConfig;
     use ratatui::style::Color;
+
+    #[test]
+    fn test_id_then_restarts_make_room_for_names() {
+        let kept = |width| {
+            let mut columns = ColumnConfig::default().visible_columns();
+            columns.push(Column::Restarts);
+            let all = columns.len();
+            drop_columns_that_do_not_fit(&mut columns, width, false, false);
+            let has = |column| columns.contains(&column);
+            (has(Column::Id), has(Column::Restarts), all - columns.len())
+        };
+        assert_eq!(kept(96), (true, true, 0)); // 100 columns
+        assert_eq!(kept(86), (false, true, 1)); // 90 columns
+        assert_eq!(kept(76), (false, false, 2)); // 80 columns
+    }
+
+    /// Docker sends no health event when a container stops, so its last health
+    /// is still set
+    #[test]
+    fn test_only_a_running_container_shows_its_health() {
+        let styles = UiStyles::default();
+        let health = Some(HealthStatus::Healthy);
+        let icon = |state| get_status_icon(&state, &health, &styles).0;
+
+        assert_eq!(
+            icon(ContainerState::Running),
+            styles.icons.health(&HealthStatus::Healthy)
+        );
+        for state in [ContainerState::Exited, ContainerState::Paused] {
+            assert_eq!(icon(state.clone()), styles.icons.state(&state));
+        }
+    }
 
     #[test]
     fn test_clip_to_width_ascii() {

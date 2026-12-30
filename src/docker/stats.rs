@@ -309,20 +309,28 @@ async fn stream_stats_once(
 /// Reports whether the container is still running, so a broken stats stream is
 /// only retried while there is something left to measure.
 ///
-/// A container that is gone (404) or stopped answers `false`; so does a daemon
-/// we cannot reach, since the host-level reconnect in
-/// [`crate::docker::connection::container_manager`] re-lists and re-arms
-/// monitoring for the whole host once it comes back.
+/// Only a clear answer stops the retries: the container is gone (404) or not
+/// running. Any other failure, such as a timeout, may pass while the container
+/// runs on, and nothing would start its stats again. When the whole host is
+/// unreachable, [`crate::docker::connection::container_manager`] aborts this task.
 async fn is_container_running(host: &DockerHost, truncated_id: &str) -> bool {
-    host.docker
+    match host
+        .docker
         .inspect_container(
             truncated_id,
             None::<bollard::query_parameters::InspectContainerOptions>,
         )
         .await
-        .ok()
-        .and_then(|inspect| inspect.state.and_then(|state| state.running))
-        .unwrap_or(false)
+    {
+        Ok(inspect) => inspect
+            .state
+            .and_then(|state| state.running)
+            .unwrap_or(false),
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => false,
+        Err(_) => true,
+    }
 }
 
 /// Applies one step of an exponential moving average.
@@ -367,9 +375,8 @@ pub fn calculate_cpu_percentage(stats: &ContainerStatsResponse) -> f64 {
 
 /// Calculates memory usage percentage from container stats
 ///
-/// Subtracts cache from raw usage to match `docker stats` behavior:
-/// - cgroups v2: subtract `inactive_file`
-/// - cgroups v1: subtract `cache`
+/// Subtracts cache from raw usage to match `docker stats` behavior,
+/// see [`calculate_used_memory`].
 pub fn calculate_memory_percentage(stats: &ContainerStatsResponse) -> f64 {
     let Some(memory_stats) = &stats.memory_stats else {
         return 0.0;
@@ -398,24 +405,18 @@ fn extract_memory_bytes(stats: &ContainerStatsResponse) -> (u64, u64) {
     (memory_used, memory_limit)
 }
 
-/// Calculates used memory by subtracting cache from raw usage,
-/// matching `docker stats` behavior.
-///
-/// On cgroups v2, subtracts `inactive_file`. On cgroups v1, subtracts `cache`.
-/// Falls back to raw usage if neither is available.
+/// Calculates used memory by subtracting reclaimable cache from raw usage, as
+/// `docker stats` does: `total_inactive_file` on cgroups v1, `inactive_file` on
+/// v2, or nothing when that isn't smaller than the usage.
 fn calculate_used_memory(memory_stats: &bollard::models::ContainerMemoryStats) -> f64 {
-    let usage = memory_stats.usage.unwrap_or(0) as f64;
-
-    let cache = memory_stats
-        .stats
-        .as_ref()
-        .and_then(|s| {
-            // cgroups v2 uses inactive_file, cgroups v1 uses cache
-            s.get("inactive_file").or_else(|| s.get("cache")).copied()
-        })
-        .unwrap_or(0) as f64;
-
-    (usage - cache).max(0.0)
+    let usage = memory_stats.usage.unwrap_or(0);
+    let cache = memory_stats.stats.as_ref().and_then(|stats| {
+        ["total_inactive_file", "inactive_file"]
+            .iter()
+            .filter_map(|key| stats.get(*key).copied())
+            .find(|cache| *cache < usage)
+    });
+    (usage - cache.unwrap_or(0)) as f64
 }
 
 /// Extracts PID counts (current, limit) from container stats.
@@ -636,6 +637,29 @@ fn calculate_disk_rates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The numbers `docker stats` shows for the same counters
+    #[test]
+    fn used_memory_matches_docker_stats() {
+        let used = |usage: u64, stats: &[(&str, u64)]| {
+            calculate_used_memory(&ContainerMemoryStats {
+                usage: Some(usage),
+                stats: Some(stats.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
+                ..Default::default()
+            })
+        };
+        // cgroups v2
+        assert_eq!(used(100, &[("inactive_file", 30)]), 70.0);
+        // cgroups v1 has both, and its `cache` includes memory in active use
+        let v1 = [
+            ("cache", 90),
+            ("inactive_file", 1),
+            ("total_inactive_file", 30),
+        ];
+        assert_eq!(used(100, &v1), 70.0);
+        // Never below zero, nor down to it
+        assert_eq!(used(100, &[("inactive_file", 100)]), 100.0);
+    }
     use bollard::models::{
         ContainerBlkioStatEntry, ContainerBlkioStats, ContainerCpuStats, ContainerCpuUsage,
         ContainerMemoryStats,
