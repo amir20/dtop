@@ -308,6 +308,73 @@ hosts:
 
 See [config.example.yaml](https://github.com/amir20/dtop/blob/main/config.example.yaml) for more examples.
 
+## Themes
+
+By default `dtop` uses your terminal's 16 colors, so it follows your terminal's color scheme. To give it
+its own colors, save a theme as `~/.config/dtop/themes/<name>.yaml` and select it with `--theme <name>`
+or `theme: <name>` in the config file. A path to a theme file works too. Like other settings, `theme` in
+the config file doesn't apply when you pass `--host`, so use `--theme` there.
+
+Every key is optional, and a missing key keeps the built-in color. This theme shows them all with their
+defaults:
+
+```yaml
+usage: # CPU and memory: up to 50%, up to 80%, above
+  low: green
+  medium: yellow
+  high: red
+state: # status icon without a health check
+  running: green
+  paused: yellow
+  restarting: yellow
+  removing: yellow
+  exited: red
+  dead: red
+  created: cyan
+  unknown: gray
+health: # status icon with a health check
+  healthy: green
+  unhealthy: red
+  starting: yellow
+status: # toasts, host banners and error text
+  success: green
+  warning: yellow
+  error: red
+accent:
+  header: cyan # table header, popup borders and headings
+  marked: magenta
+  search_bar: yellow
+selected:
+  bg: auto # dark gray, or a shade of the background on a light terminal
+  fg: auto # each cell keeps its color
+popup:
+  bg: black
+  fg: auto # white in menus, the terminal's text color in details
+  muted: gray
+  selected_bg: darkgray
+  selected_fg: white
+search: # matches in the log view
+  match_fg: black
+  match_bg: yellow
+  current_fg: black
+  current_bg: light_magenta
+logs:
+  timestamp: yellow
+  timestamp_repeated: darkgray
+  json_key: cyan
+  json_punctuation: gray
+  json_string: white
+  json_number: yellow
+  json_true: green
+  json_false: red
+  json_null: gray
+link: auto # links are underlined, with no color of their own
+```
+
+A color is a name (`red`, `light_blue`, `darkgray`), a palette index (`0`–`255`) or a quoted hex value
+(`"#5eff6c"`). Names and indexes follow your terminal's palette, and hex values are exact. App logos keep
+their brand colors.
+
 ## Nerd Font Icons
 
 `dtop` supports [Nerd Fonts](https://www.nerdfonts.com/) for enhanced icon display. Nerd Fonts are fonts that have been patched to include additional glyphs and icons commonly used in terminal applications.

@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     widgets::{Block, Borders, Clear, List, ListItem},
 };
 
@@ -80,7 +80,7 @@ pub fn render_action_menu(f: &mut Frame, state: &mut AppState, styles: &UiStyles
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(styles.header)
-        .style(Style::default().bg(Color::Black));
+        .style(styles.popup());
 
     // Calculate inner area for the list
     let inner_area = Rect::new(
@@ -99,18 +99,13 @@ pub fn render_action_menu(f: &mut Frame, state: &mut AppState, styles: &UiStyles
         .map(|(action, label)| {
             let icon = styles.icons.action(*action);
             let text = format!(" {icon}  {label}");
-            ListItem::new(text).style(Style::default().fg(Color::White))
+            ListItem::new(text).style(styles.popup_text())
         })
         .collect();
 
     // Create the list widget
     let list = List::new(list_items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(styles.popup_selected())
         .highlight_symbol("> ");
 
     // Render the list with state
@@ -128,12 +123,14 @@ pub fn render_action_menu(f: &mut Frame, state: &mut AppState, styles: &UiStyles
     let (footer_text, footer_style) = if state.armed_bulk_action.is_some() {
         (
             "Enter again to remove, Esc to cancel",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(styles.theme.status.error)
+                .add_modifier(Modifier::BOLD),
         )
     } else {
         (
             "↑/↓: Navigate  Enter: Execute  Esc/←: Cancel",
-            Style::default().fg(Color::Gray),
+            styles.popup_muted(),
         )
     };
     let footer = ratatui::widgets::Paragraph::new(footer_text)

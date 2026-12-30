@@ -544,6 +544,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_theme_colors_reach_the_screen() {
+        use crate::core::theme::Theme;
+        use ratatui::style::Color;
+
+        let mut theme = Theme::default();
+        theme.state.running = Color::Rgb(1, 2, 3);
+        theme.usage.low = Color::Indexed(208);
+        theme.accent.header = Color::Blue;
+        theme.selected.bg = Some(Color::Magenta);
+        // A light background must not override the theme's selection color
+        let styles = UiStyles::default()
+            .with_theme(theme)
+            .with_background(Some((255, 255, 255)));
+
+        let mut state = create_test_app_state();
+        state.handle_event(AppEvent::InitialContainerList(
+            "local".to_string(),
+            vec![create_test_container(
+                "abc", "nginx", "local", 10.0, 20.0, 0.0, 0.0,
+            )],
+        ));
+        press(&mut state, KeyCode::Down, KeyModifiers::NONE);
+        let buffer = render_list(&mut state, &styles, 150, 20);
+
+        let cell = |text| &buffer[find_text_position(&buffer, text).unwrap()];
+        assert_eq!(cell("Name").fg, Color::Blue);
+        assert_eq!(cell("10.0%").fg, Color::Indexed(208));
+        assert_eq!(cell("nginx").bg, Color::Magenta);
+        let icon = styles.icons.state(&ContainerState::Running);
+        assert_eq!(cell(icon).fg, Color::Rgb(1, 2, 3));
+    }
+
     fn dozzle_container(id: &str, name: &str, dozzle: &str) -> Container {
         let mut container = create_test_container(id, name, "local", 10.0, 20.0, 0.0, 0.0);
         container.dozzle_url = Some(dozzle.to_string());

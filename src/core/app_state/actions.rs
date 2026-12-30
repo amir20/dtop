@@ -632,7 +632,8 @@ impl AppState {
             PaneKind::Shell => format!("shell: {name}"),
             PaneKind::Logs => format!("logs: {name}"),
         };
-        panes.open(kind, spec, &key.container_id, &label)?;
+        let theme = self.pane_theme.as_deref();
+        panes.open(kind, spec, &key.container_id, &label, theme)?;
         self.view_state = ViewState::ContainerList;
         self.action_menu_state.select(None);
         Some(RenderAction::Render)

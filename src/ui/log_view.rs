@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
+    style::Style,
     text::{Line, Text},
     widgets::{Block, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
@@ -13,10 +13,6 @@ use crate::core::types::ContainerKey;
 
 use super::log_links::{LogLink, link_pieces};
 use super::render::UiStyles;
-
-/// Search matches, and those on the line `n`/`N` last jumped to
-const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
-const CURRENT_MATCH: Style = Style::new().fg(Color::Black).bg(Color::LightMagenta);
 
 /// Find the entry index and sub-line offset for a given visual line position.
 /// Returns (entry_index, sub_line_offset) where sub_line_offset is the number
@@ -137,6 +133,10 @@ pub fn render_log_view(
     // At most one line per row can show, so this stays O(viewport) too.
     let needle = log_state.search.as_ref().map(|search| search.needle());
     let current = log_state.search.as_ref().and_then(|search| search.current);
+    // Search matches, and those on the line `n`/`N` last jumped to
+    let search = styles.theme.search;
+    let match_style = Style::new().fg(search.match_fg).bg(search.match_bg);
+    let current_style = Style::new().fg(search.current_fg).bg(search.current_bg);
     let highlighted: Vec<Option<Line<'static>>> = match needle.as_deref() {
         Some(needle) if !needle.is_empty() => log_state
             .formatted_lines
@@ -146,9 +146,9 @@ pub fn render_log_view(
             .take(needed_rows)
             .map(|(index, line)| {
                 let style = if current == Some(index) {
-                    CURRENT_MATCH
+                    current_style
                 } else {
-                    MATCH
+                    match_style
                 };
                 highlight(line, needle, style)
             })

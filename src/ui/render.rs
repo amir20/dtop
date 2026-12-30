@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use crate::core::app_state::AppState;
+use crate::core::theme::Theme;
 use crate::core::types::ViewState;
 
 use crate::ui::action_menu::render_action_menu;
@@ -41,37 +42,81 @@ pub struct UiStyles {
     pub app_logos: bool,
     /// Whether the terminal's background is light, for picking logo artwork
     pub light_background: bool,
+    /// Colors for what has no pre-built style above
+    pub theme: Theme,
 }
 
 impl Default for UiStyles {
     fn default() -> Self {
         Self {
-            high: Style::default().fg(Color::Red),
-            medium: Style::default().fg(Color::Yellow),
-            low: Style::default().fg(Color::Green),
-            header: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            high: Style::default(),
+            medium: Style::default(),
+            low: Style::default(),
+            header: Style::default(),
             border: Style::default(),
-            selected: Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-            marked: Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-            search_bar: Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            selected: Style::default(),
+            marked: Style::default(),
+            search_bar: Style::default(),
             icons: Icons::default(),
-            link: Style::default().add_modifier(Modifier::UNDERLINED),
+            link: Style::default(),
             hyperlinks: false,
             app_logos: false,
             light_background: false,
+            theme: Theme::default(),
         }
+        .with_theme(Theme::default())
     }
 }
 
 impl UiStyles {
+    /// Applies a theme's colors. Call before `with_background`
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        let fg = |color| Style::default().fg(color);
+        let bold = |color| fg(color).add_modifier(Modifier::BOLD);
+        self.high = fg(theme.usage.high);
+        self.medium = fg(theme.usage.medium);
+        self.low = fg(theme.usage.low);
+        self.header = bold(theme.accent.header);
+        self.marked = bold(theme.accent.marked);
+        self.search_bar = bold(theme.accent.search_bar);
+        self.selected = Style::default()
+            .bg(theme.selected.bg.unwrap_or(Color::DarkGray))
+            .add_modifier(Modifier::BOLD);
+        if let Some(color) = theme.selected.fg {
+            self.selected = self.selected.fg(color);
+        }
+        self.link = Style::default().add_modifier(Modifier::UNDERLINED);
+        if let Some(color) = theme.link {
+            self.link = self.link.fg(color);
+        }
+        self.theme = theme;
+        self
+    }
+
+    /// A popup's background, and its text color if the theme sets one
+    pub fn popup(&self) -> Style {
+        let style = Style::default().bg(self.theme.popup.bg);
+        self.theme.popup.fg.map_or(style, |color| style.fg(color))
+    }
+
+    /// Text of a popup menu
+    pub fn popup_text(&self) -> Style {
+        Style::default().fg(self.theme.popup.fg.unwrap_or(Color::White))
+    }
+
+    /// Hints and footers in popups
+    pub fn popup_muted(&self) -> Style {
+        Style::default().fg(self.theme.popup.muted)
+    }
+
+    /// The highlighted row of a popup menu
+    pub fn popup_selected(&self) -> Style {
+        Style::default()
+            .bg(self.theme.popup.selected_bg)
+            .fg(self.theme.popup.selected_fg)
+            .add_modifier(Modifier::BOLD)
+    }
+
     /// Create UiStyles with a specific icon style
     pub fn with_icon_style(icon_style: IconStyle) -> Self {
         Self {
@@ -100,7 +145,9 @@ impl UiStyles {
     pub fn with_background(mut self, background: Option<(u8, u8, u8)>) -> Self {
         let light = background.filter(|&bg| is_light(bg));
         self.light_background = light.is_some();
-        if let Some((r, g, b)) = light {
+        if let Some((r, g, b)) = light
+            && self.theme.selected.bg.is_none()
+        {
             let darken = |c: u8| (u16::from(c) * 85 / 100) as u8;
             self.selected = self
                 .selected
@@ -189,7 +236,7 @@ pub fn render_ui(f: &mut Frame, state: &mut AppState, styles: &UiStyles) {
     render_status_notifications(f, state, styles);
 
     // Render notification (save/reset confirmations) at the bottom
-    render_notification(f, state);
+    render_notification(f, state, styles);
 }
 
 /// Renders the search bar at the bottom of the screen (vi-style)
@@ -253,6 +300,9 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 
     let screen_area = f.area();
 
+    let warning = Style::default().fg(styles.theme.status.warning);
+    let error = Style::default().fg(styles.theme.status.error);
+
     // Stack notifications vertically from the top
     let mut y_offset = 0;
 
@@ -272,13 +322,9 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 
         let widget = Paragraph::new(Line::from(vec![Span::styled(
             text,
-            styles.medium.add_modifier(Modifier::BOLD),
+            warning.add_modifier(Modifier::BOLD),
         )]))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(styles.medium),
-        )
+        .block(Block::default().borders(Borders::ALL).border_style(warning))
         .alignment(Alignment::Left);
 
         f.render_widget(widget, area);
@@ -304,16 +350,12 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
             height: error_height,
         };
 
-        // Create error notification with red styling from UiStyles
+        // Create error notification
         let error_widget = Paragraph::new(Line::from(vec![Span::styled(
             error_text,
-            styles.high.add_modifier(Modifier::BOLD),
+            error.add_modifier(Modifier::BOLD),
         )]))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(styles.high),
-        )
+        .block(Block::default().borders(Borders::ALL).border_style(error))
         .alignment(Alignment::Left);
 
         f.render_widget(error_widget, error_area);
@@ -323,7 +365,7 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 }
 
 /// Renders notification messages (save/reset confirmations) at the bottom center
-fn render_notification(f: &mut Frame, state: &AppState) {
+fn render_notification(f: &mut Frame, state: &AppState, styles: &UiStyles) {
     use std::time::Instant;
 
     let Some((message, expiry)) = &state.notification else {
@@ -351,11 +393,11 @@ fn render_notification(f: &mut Frame, state: &AppState) {
 
     // Use different styling based on whether it's a confirmation prompt
     let color = if state.reset_confirm_pending {
-        Color::Yellow
+        styles.theme.status.warning
     } else if state.notification_is_error {
-        Color::Red
+        styles.theme.status.error
     } else {
-        Color::Green
+        styles.theme.status.success
     };
     let border_style = Style::default().fg(color);
     let text_style = Style::default().fg(color).add_modifier(Modifier::BOLD);

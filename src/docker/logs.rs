@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use futures_util::stream::{Stream, StreamExt};
 use ratatui::text::{Line, Span, Text};
 
+use crate::core::theme;
 use crate::core::types::{AppEvent, ContainerKey, EventSender};
 use crate::docker::connection::DockerHost;
 use crate::docker::json_formatter;
@@ -89,10 +90,9 @@ impl LogEntry {
     /// the one above, as the rows of a stack trace or a table do.
     pub fn format(&self, show_timestamp: bool, repeats_previous: bool) -> Line<'static> {
         use chrono::Local;
-        use ratatui::style::{Color, Modifier, Style};
+        use ratatui::style::{Modifier, Style};
 
-        const TIMESTAMP_STYLE: Style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-        const REPEATED_STYLE: Style = Style::new().fg(Color::DarkGray);
+        let colors = theme::log_colors();
 
         let mut line_spans = Vec::new();
         let mut text = &self.text;
@@ -101,9 +101,11 @@ impl LogEntry {
             let timestamp_str = local_timestamp.format("%Y-%m-%d %H:%M:%S").to_string();
             debug_assert_eq!(timestamp_str.len() + 1, TIMESTAMP_COLUMNS);
             let style = if repeats_previous {
-                REPEATED_STYLE
+                Style::new().fg(colors.timestamp_repeated)
             } else {
-                TIMESTAMP_STYLE
+                Style::new()
+                    .fg(colors.timestamp)
+                    .add_modifier(Modifier::BOLD)
             };
             line_spans.push(Span::styled(timestamp_str, style));
             line_spans.push(Span::raw(" "));

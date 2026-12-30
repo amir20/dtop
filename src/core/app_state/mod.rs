@@ -128,6 +128,8 @@ pub struct AppState {
     pub log_links: Vec<crate::ui::log_links::LogLink>,
     /// Opens Shell and Logs in a terminal pane beside dtop (`--panes`)
     pub panes: Option<crate::ui::panes::Panes>,
+    /// `--theme` for the dtop that runs in a pane
+    pub pane_theme: Option<String>,
     /// `dtop logs <id>`: the container to open the log view for once it is
     /// listed; leaving that log view quits
     pub logs_only: Option<String>,
@@ -203,6 +205,7 @@ impl AppState {
             clipboard_request: None,
             log_links: Vec::new(),
             panes: None,
+            pane_theme: None,
             logs_only: None,
             quit_with_log_view: false,
             last_bulk_outcome: None,

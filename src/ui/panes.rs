@@ -76,10 +76,17 @@ impl Panes {
         host_spec: &str,
         container_id: &str,
         label: &str,
+        theme: Option<&str>,
     ) -> Option<()> {
         let exe = std::env::current_exe().ok()?;
-        let (program, args) =
-            self.split_command(kind, &exe.to_string_lossy(), host_spec, container_id, label);
+        let (program, args) = self.split_command(
+            kind,
+            &exe.to_string_lossy(),
+            host_spec,
+            container_id,
+            label,
+            theme,
+        );
         // Both return as soon as the pane exists, so waiting costs a moment
         // and tells us whether to fall back
         let result = Command::new(program)
@@ -109,6 +116,7 @@ impl Panes {
         host_spec: &str,
         container_id: &str,
         label: &str,
+        theme: Option<&str>,
     ) -> (&'static str, Vec<String>) {
         let (program, mut args): (_, Vec<&str>) = match self {
             // Several arguments after the command run it directly, without a shell
@@ -128,7 +136,11 @@ impl Panes {
                 ],
             ),
         };
-        args.extend([exe, "--host", host_spec, kind.subcommand(), container_id]);
+        args.extend([exe, "--host", host_spec]);
+        if let Some(theme) = theme {
+            args.extend(["--theme", theme]);
+        }
+        args.extend([kind.subcommand(), container_id]);
         (program, args.into_iter().map(String::from).collect())
     }
 }
@@ -197,6 +209,7 @@ mod tests {
             "ssh://me@nas:2222",
             "abc123",
             "shell: web",
+            None,
         );
         assert_eq!(program, "rex");
         assert_eq!(
@@ -222,8 +235,14 @@ mod tests {
 
     #[test]
     fn tmux_splits_dtops_pane_horizontally() {
-        let (program, args) =
-            tmux().split_command(PaneKind::Logs, "/bin/dtop", "local", "abc123", "logs: web");
+        let (program, args) = tmux().split_command(
+            PaneKind::Logs,
+            "/bin/dtop",
+            "local",
+            "abc123",
+            "logs: web",
+            Some("cyberdream"),
+        );
         assert_eq!(program, "tmux");
         assert_eq!(
             args,
@@ -236,6 +255,8 @@ mod tests {
                 "/bin/dtop",
                 "--host",
                 "local",
+                "--theme",
+                "cyberdream",
                 "logs",
                 "abc123"
             ]

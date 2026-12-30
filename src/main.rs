@@ -36,6 +36,7 @@ use cli::config::Config;
 use cli::connect::{establish_connections, spawn_remaining_connections_handler};
 use core::app_state::AppState;
 use core::system_stats::system_stats_worker;
+use core::theme::{self, Theme};
 use core::types::{AppEvent, Column, ColumnConfig, RenderAction, SortDirection, SortState};
 use docker::connection::{DockerHost, container_manager};
 use ui::app_logos;
@@ -68,6 +69,8 @@ struct EventLoopConfig {
     panes: Option<ui::panes::Panes>,
     /// `dtop logs <id>`
     logs_only: Option<String>,
+    theme: Theme,
+    pane_theme: Option<String>,
 }
 
 /// Returns custom styles for CLI help output
@@ -201,6 +204,12 @@ struct Args {
     /// The sort direction can be toggled in the UI by pressing the same key again.
     #[arg(short = 's', long = "sort", verbatim_doc_comment)]
     sort: Option<String>,
+
+    /// Color theme: a name in ~/.config/dtop/themes, or a path to a theme file
+    ///
+    /// Also set with `theme: <name>` in the config file. "default" is built in.
+    #[arg(long, verbatim_doc_comment, value_name = "NAME")]
+    theme: Option<String>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -372,6 +381,24 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .await;
     }
 
+    // Load before connecting, so a bad theme fails at once
+    let theme_name = args.theme.clone().or(merged_config.theme.clone());
+    let theme = theme_name
+        .as_deref()
+        .map(Theme::load)
+        .transpose()?
+        .unwrap_or_default();
+    theme::set_log_colors(theme.logs);
+    // A pane may start in another directory, so a file path is made absolute
+    let pane_theme = theme_name.map(|name| {
+        if Theme::is_path(&name)
+            && let Ok(path) = std::path::absolute(&name)
+        {
+            return path.to_string_lossy().into_owned();
+        }
+        name
+    });
+
     // Create event channel
     let (tx, mut rx) = mpsc::channel::<AppEvent>(1000);
 
@@ -481,6 +508,8 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             // Like --all, the flag can only turn panes on
             panes: ui::panes::Panes::detect(args.panes || merged_config.panes.unwrap_or(false)),
             logs_only,
+            theme,
+            pane_theme,
         },
     )
     .await;
@@ -562,12 +591,14 @@ async fn run_event_loop(
     state.show_log_timestamps = config.timestamps;
     state.panes = config.panes;
     state.logs_only = config.logs_only;
+    state.pane_theme = config.pane_theme;
     let draw_interval = Duration::from_millis(500); // Refresh UI every 500ms
     let mut last_draw = std::time::Instant::now();
 
     // Pre-allocate styles to avoid recreation every frame
     let styles = UiStyles::with_icon_style(config.icon_style)
         .with_hyperlinks(config.hyperlinks)
+        .with_theme(config.theme)
         .with_background(config.background)
         .with_app_logos(config.app_logos);
 

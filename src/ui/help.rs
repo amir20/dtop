@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
@@ -13,15 +13,17 @@ use crate::ui::render::UiStyles;
 pub fn render_help_popup(f: &mut Frame, styles: &UiStyles) {
     let area = f.area();
 
+    // Name a usage color only while the theme keeps it
+    let usage = styles.theme.usage;
+    let name = |color, built_in, name, level| if color == built_in { name } else { level };
+    let low = name(usage.low, Color::Green, "Green", "Low");
+    let medium = name(usage.medium, Color::Yellow, "Yellow", "Medium");
+    let high = name(usage.high, Color::Red, "Red", "High");
+
     // Create help content - compact layout
     let help_text = vec![
         Line::from(""),
-        Line::from(vec![Span::styled(
-            "Navigation",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )]),
+        Line::from(vec![Span::styled("Navigation", styles.header)]),
         Line::from(
             "  ↑/↓, j/k    Navigate/scroll (1 line)    →/l    View logs      ←/h    Exit logs",
         ),
@@ -40,21 +42,11 @@ pub fn render_help_popup(f: &mut Frame, styles: &UiStyles) {
         ),
         Line::from("  p           Select compose project"),
         Line::from(""),
-        Line::from(vec![Span::styled(
-            "Preferences",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )]),
+        Line::from(vec![Span::styled("Preferences", styles.header)]),
         Line::from("  Ctrl+S      Save preferences            Ctrl+R Reset to defaults"),
         Line::from("  * Under tmux/screen with the default prefix, press the prefix, then a"),
         Line::from(""),
-        Line::from(vec![Span::styled(
-            "Log View",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )]),
+        Line::from(vec![Span::styled("Log View", styles.header)]),
         Line::from(
             "  g/Home      Top              Ctrl+U, b, PgUp    Page up     Ctrl+D, Space, PgDn  Page down",
         ),
@@ -65,57 +57,47 @@ pub fn render_help_popup(f: &mut Frame, styles: &UiStyles) {
             "  n/N         Next/previous match              y    Copy visible lines (or the match)",
         ),
         Line::from(""),
-        Line::from(vec![Span::styled(
-            "Status Icons",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )]),
+        Line::from(vec![Span::styled("Status Icons", styles.header)]),
         Line::from(vec![
             Span::styled(
                 format!("{} ", styles.icons.health(&HealthStatus::Healthy)),
-                Style::default().fg(Color::Green),
+                Style::default().fg(styles.theme.health.healthy),
             ),
             Span::raw("Healthy  "),
             Span::styled(
                 format!("{} ", styles.icons.health(&HealthStatus::Unhealthy)),
-                Style::default().fg(Color::Red),
+                Style::default().fg(styles.theme.health.unhealthy),
             ),
             Span::raw("Unhealthy  "),
             Span::styled(
                 format!("{} ", styles.icons.health(&HealthStatus::Starting)),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(styles.theme.health.starting),
             ),
             Span::raw("Starting  "),
             Span::styled(
                 format!("{} ", styles.icons.state(&ContainerState::Running)),
-                Style::default().fg(Color::Green),
+                Style::default().fg(styles.theme.state.running),
             ),
             Span::raw("Running  "),
             Span::styled(
                 format!("{} ", styles.icons.state(&ContainerState::Paused)),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(styles.theme.state.paused),
             ),
             Span::raw("Paused  "),
             Span::styled(
                 format!("{} ", styles.icons.state(&ContainerState::Exited)),
-                Style::default().fg(Color::Red),
+                Style::default().fg(styles.theme.state.exited),
             ),
             Span::raw("Exited"),
         ]),
         Line::from(""),
-        Line::from(vec![Span::styled(
-            "Colors",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )]),
+        Line::from(vec![Span::styled("Colors", styles.header)]),
         Line::from(vec![
-            Span::styled("  Green", styles.low),
+            Span::styled(format!("  {low}"), styles.low),
             Span::raw(" (0-50%)  "),
-            Span::styled("Yellow", styles.medium),
+            Span::styled(medium, styles.medium),
             Span::raw(" (50-80%)  "),
-            Span::styled("Red", styles.high),
+            Span::styled(high, styles.high),
             Span::raw(" (>80%)"),
         ]),
     ];
@@ -140,7 +122,7 @@ pub fn render_help_popup(f: &mut Frame, styles: &UiStyles) {
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(styles.header)
-        .style(Style::default().bg(Color::Black));
+        .style(styles.popup());
 
     f.render_widget(block, popup_area);
 
@@ -153,7 +135,7 @@ pub fn render_help_popup(f: &mut Frame, styles: &UiStyles) {
     );
 
     let paragraph = Paragraph::new(help_text)
-        .style(Style::default().fg(Color::White))
+        .style(styles.popup_text())
         .wrap(Wrap { trim: false });
 
     f.render_widget(paragraph, inner_area);

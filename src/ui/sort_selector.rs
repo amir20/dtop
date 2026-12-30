@@ -1,7 +1,6 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
     widgets::{Block, Borders, Clear, List, ListItem},
 };
 
@@ -31,7 +30,7 @@ pub fn render_sort_selector(f: &mut Frame, state: &mut AppState, styles: &UiStyl
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(styles.header)
-        .style(Style::default().bg(Color::Black));
+        .style(styles.popup());
 
     f.render_widget(block, popup_area);
 
@@ -59,17 +58,12 @@ pub fn render_sort_selector(f: &mut Frame, state: &mut AppState, styles: &UiStyl
                 " "
             };
             let text = format!("  {:<20} {}", col.sort_label(), indicator);
-            ListItem::new(text).style(Style::default().fg(Color::White))
+            ListItem::new(text).style(styles.popup_text())
         })
         .collect();
 
     let list = List::new(list_items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(styles.popup_selected())
         .highlight_symbol("> ");
 
     f.render_stateful_widget(list, list_area, &mut state.sort_selector_state);
@@ -83,7 +77,7 @@ pub fn render_sort_selector(f: &mut Frame, state: &mut AppState, styles: &UiStyl
     );
 
     let footer = ratatui::widgets::Paragraph::new("Enter: Select  Esc: Close")
-        .style(Style::default().fg(Color::Gray))
+        .style(styles.popup_muted())
         .alignment(Alignment::Center);
 
     f.render_widget(footer, footer_area);
