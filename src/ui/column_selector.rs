@@ -1,7 +1,6 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
     widgets::{Block, Borders, Clear, List, ListItem},
 };
 
@@ -29,7 +28,7 @@ pub fn render_column_selector(f: &mut Frame, state: &mut AppState, styles: &UiSt
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(styles.header)
-        .style(Style::default().bg(Color::Black));
+        .style(styles.popup());
 
     f.render_widget(block, popup_area);
 
@@ -42,7 +41,7 @@ pub fn render_column_selector(f: &mut Frame, state: &mut AppState, styles: &UiSt
 
     let instruction_area = Rect::new(inner_area.x, inner_area.y, inner_area.width, 1);
     let instruction = ratatui::widgets::Paragraph::new("  Re-order: <PageUp> / <PageDown>")
-        .style(Style::default().fg(Color::Gray));
+        .style(styles.popup_muted());
     f.render_widget(instruction, instruction_area);
 
     let list_area = Rect::new(
@@ -59,17 +58,12 @@ pub fn render_column_selector(f: &mut Frame, state: &mut AppState, styles: &UiSt
         .map(|(col, visible)| {
             let checkbox = if *visible { "[X]" } else { "[ ]" };
             let text = format!("  {:<30}{}", col.label(), checkbox);
-            ListItem::new(text).style(Style::default().fg(Color::White))
+            ListItem::new(text).style(styles.popup_text())
         })
         .collect();
 
     let list = List::new(list_items)
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(styles.popup_selected())
         .highlight_symbol("> ");
 
     f.render_stateful_widget(list, list_area, &mut state.column_selector_state);
@@ -83,7 +77,7 @@ pub fn render_column_selector(f: &mut Frame, state: &mut AppState, styles: &UiSt
     );
 
     let footer = ratatui::widgets::Paragraph::new("Enter/Space: Toggle  Esc: Close  c: Close")
-        .style(Style::default().fg(Color::Gray))
+        .style(styles.popup_muted())
         .alignment(Alignment::Center);
 
     f.render_widget(footer, footer_area);

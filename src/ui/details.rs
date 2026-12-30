@@ -2,7 +2,7 @@ use chrono::{DateTime, Local, Utc};
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -25,15 +25,12 @@ pub fn render_details(f: &mut Frame, state: &AppState, styles: &UiStyles) {
         .map_or(key.container_id.as_str(), |c| c.name.as_str());
 
     let lines = match &state.container_details {
-        None => vec![Line::from(Span::styled(
-            "Loading…",
-            Style::default().fg(Color::Gray),
-        ))],
+        None => vec![Line::from(Span::styled("Loading…", styles.popup_muted()))],
         Some(Err(error)) => vec![Line::from(Span::styled(
             format!("Could not inspect: {error}"),
-            Style::default().fg(Color::Red),
+            Style::default().fg(styles.theme.status.error),
         ))],
-        Some(Ok(details)) => detail_lines(details),
+        Some(Ok(details)) => detail_lines(details, styles),
     };
 
     let area = f.area();
@@ -53,7 +50,7 @@ pub fn render_details(f: &mut Frame, state: &AppState, styles: &UiStyles) {
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(styles.header)
-        .style(Style::default().bg(Color::Black));
+        .style(styles.popup());
     let inner = block.inner(popup_area);
     f.render_widget(block, popup_area);
 
@@ -71,13 +68,17 @@ pub fn render_details(f: &mut Frame, state: &AppState, styles: &UiStyles) {
         ..body
     };
     f.render_widget(
-        Paragraph::new("Esc/←: Close").style(Style::default().fg(Color::Gray)),
+        Paragraph::new("Esc/←: Close").style(styles.popup_muted()),
         footer,
     );
 }
 
-fn detail_lines(details: &ContainerDetails) -> Vec<Line<'static>> {
-    let warn = Style::default().fg(Color::Red).add_modifier(Modifier::BOLD);
+fn detail_lines(details: &ContainerDetails, styles: &UiStyles) -> Vec<Line<'static>> {
+    let label = Style::default().fg(styles.theme.accent.header);
+    let field = |name: &str, value| field(label, name, value);
+    let warn = Style::default()
+        .fg(styles.theme.status.error)
+        .add_modifier(Modifier::BOLD);
     let mut lines = vec![
         field("Image", vec![Span::raw(details.image.clone())]),
         field("Command", vec![Span::raw(details.command.clone())]),
@@ -111,9 +112,9 @@ fn detail_lines(details: &ContainerDetails) -> Vec<Line<'static>> {
         vec![Span::raw(format!("{}{restarts}", details.restart_policy))],
     ));
 
-    list_field(&mut lines, "Ports", &details.ports);
-    list_field(&mut lines, "Mounts", &details.mounts);
-    list_field(&mut lines, "Networks", &details.networks);
+    list_field(&mut lines, label, "Ports", &details.ports);
+    list_field(&mut lines, label, "Mounts", &details.mounts);
+    list_field(&mut lines, label, "Networks", &details.networks);
     lines.push(field(
         "Labels",
         vec![Span::raw(details.label_count.to_string())],
@@ -121,24 +122,21 @@ fn detail_lines(details: &ContainerDetails) -> Vec<Line<'static>> {
     lines
 }
 
-fn field(label: &str, value: Vec<Span<'static>>) -> Line<'static> {
-    let mut spans = vec![Span::styled(
-        format!("{label:<LABEL_WIDTH$}"),
-        Style::default().fg(Color::Cyan),
-    )];
+fn field(style: Style, label: &str, value: Vec<Span<'static>>) -> Line<'static> {
+    let mut spans = vec![Span::styled(format!("{label:<LABEL_WIDTH$}"), style)];
     spans.extend(value);
     Line::from(spans)
 }
 
 /// One value per line, the first beside the label and the rest indented under it
-fn list_field(lines: &mut Vec<Line<'static>>, label: &str, values: &[String]) {
+fn list_field(lines: &mut Vec<Line<'static>>, style: Style, label: &str, values: &[String]) {
     let Some((first, rest)) = values.split_first() else {
-        lines.push(field(label, vec![Span::raw("—")]));
+        lines.push(field(style, label, vec![Span::raw("—")]));
         return;
     };
-    lines.push(field(label, vec![Span::raw(first.clone())]));
+    lines.push(field(style, label, vec![Span::raw(first.clone())]));
     for value in rest {
-        lines.push(field("", vec![Span::raw(value.clone())]));
+        lines.push(field(style, "", vec![Span::raw(value.clone())]));
     }
 }
 
@@ -165,7 +163,7 @@ mod tests {
     fn last_exit_shows_code_and_oom_only_after_a_stop() {
         let mut details = ContainerDetails::default();
         assert!(
-            !text(&detail_lines(&details))
+            !text(&detail_lines(&details, &UiStyles::default()))
                 .iter()
                 .any(|l| l.starts_with("Last exit"))
         );
@@ -173,7 +171,7 @@ mod tests {
         details.finished = Some(Utc::now());
         details.exit_code = Some(137);
         details.oom_killed = true;
-        let lines = text(&detail_lines(&details));
+        let lines = text(&detail_lines(&details, &UiStyles::default()));
         let exit = lines.iter().find(|l| l.starts_with("Last exit")).unwrap();
         assert!(
             exit.starts_with("Last exit  137 (OOM killed) at "),

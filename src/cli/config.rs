@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::core::theme::ThemeChoice;
+
 /// Configuration for a single Docker host
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct HostConfig {
@@ -66,6 +68,11 @@ pub struct Config {
     /// Open Shell and Logs in a tmux or Rex pane beside dtop (default: false)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panes: Option<bool>,
+
+    /// Theme name in ~/.config/dtop/themes or path to a theme file, or one
+    /// of each for `light` and `dark`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeChoice>,
 }
 
 impl Config {
@@ -210,6 +217,7 @@ mod tests {
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged = config.merge_with_cli_hosts(
@@ -242,6 +250,7 @@ mod tests {
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -269,6 +278,7 @@ mod tests {
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -304,6 +314,24 @@ hosts:
     fn test_yaml_panes_on() {
         let config: Config = serde_norway::from_str("panes: true").unwrap();
         assert_eq!(config.panes, Some(true));
+    }
+
+    #[test]
+    fn test_yaml_theme() {
+        let config: Config = serde_norway::from_str("theme: cyberdream").unwrap();
+        assert_eq!(
+            config.theme,
+            Some(ThemeChoice::Name("cyberdream".to_string()))
+        );
+
+        let config: Config = serde_norway::from_str("theme:\n  light: day\n  dark: night").unwrap();
+        assert_eq!(
+            config.theme,
+            Some(ThemeChoice::Pair {
+                light: "day".to_string(),
+                dark: "night".to_string(),
+            })
+        );
     }
 
     #[test]
@@ -389,6 +417,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let cli_filters = vec!["name=nginx".to_string()];
@@ -420,6 +449,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -450,6 +480,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -476,6 +507,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -502,6 +534,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -528,6 +561,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged = config.merge_with_cli_hosts(
@@ -561,6 +595,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
 
         let merged =
@@ -626,6 +661,7 @@ hosts:
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
         let yaml = serde_norway::to_string(&config).unwrap();
         assert!(yaml.contains("columns:"));
@@ -665,6 +701,7 @@ sort_direction: asc
             app_logos: None,
             panes: None,
             timestamps: None,
+            theme: None,
         };
         let yaml = serde_norway::to_string(&config).unwrap();
         assert!(yaml.contains("sort: memory"));

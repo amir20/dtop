@@ -1,5 +1,7 @@
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
+
+use crate::core::theme::{self, LogColors};
 
 /// Represents the type of a JSON value for efficient styling
 #[derive(Clone, Debug)]
@@ -28,26 +30,26 @@ pub fn format_json_as_text(json_value: &serde_json::Value) -> Text<'static> {
     // Flatten the JSON object into key-value pairs with type information
     let flattened = flatten_json("", json_value);
 
+    let colors = theme::log_colors();
+
     // Create colored spans for each key=value pair
     let mut spans = Vec::new();
 
     for (key, value_type) in flattened.iter() {
-        // Key in cyan with bold
         spans.push(Span::styled(
             key.clone(),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(colors.json_key)
                 .add_modifier(Modifier::BOLD),
         ));
 
-        // Equals sign in gray
         spans.push(Span::styled(
             "=".to_string(),
-            Style::default().fg(Color::Gray),
+            Style::default().fg(colors.json_punctuation),
         ));
 
         // Value color based on type (no parsing needed!)
-        let value_style = get_value_style(value_type);
+        let value_style = get_value_style(value_type, &colors);
         spans.push(Span::styled(value_type.as_str().to_string(), value_style));
 
         // Calculate padding to nearest multiple of 5, with at least 1 space
@@ -63,13 +65,13 @@ pub fn format_json_as_text(json_value: &serde_json::Value) -> Text<'static> {
 }
 
 /// Determine the style for a value based on its type
-fn get_value_style(value_type: &JsonValueType) -> Style {
+fn get_value_style(value_type: &JsonValueType, colors: &LogColors) -> Style {
     match value_type {
-        JsonValueType::Null => Style::default().fg(Color::Gray),
-        JsonValueType::Bool(true) => Style::default().fg(Color::Green),
-        JsonValueType::Bool(false) => Style::default().fg(Color::Red),
-        JsonValueType::Number(_) => Style::default().fg(Color::Yellow),
-        JsonValueType::String(_) => Style::default().fg(Color::White),
+        JsonValueType::Null => Style::default().fg(colors.json_null),
+        JsonValueType::Bool(true) => Style::default().fg(colors.json_true),
+        JsonValueType::Bool(false) => Style::default().fg(colors.json_false),
+        JsonValueType::Number(_) => Style::default().fg(colors.json_number),
+        JsonValueType::String(_) => Style::default().fg(colors.json_string),
     }
 }
 

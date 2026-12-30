@@ -20,6 +20,7 @@ A terminal based dashboard for Docker that monitors multiple hosts in real-time.
 - 🔍 **Dozzle** - Supports opening Dozzle links via keyboard shortcuts
 - 📝 **Log streaming** - View container logs in real-time
 - 🪟 **Native panes** - Shells and logs open in a tmux or Rex pane beside the list with `--panes`
+- 🎨 **Themes** - Your own colors, switching with your terminal between light and dark
 - 🦖 **Native [Rex](https://www.superlogical.com/rex) support** - App logos and tab status
 
 ## Roadmap
@@ -232,6 +233,12 @@ Options:
 
           The sort direction can be toggled in the UI by pressing the same key again.
 
+      --theme <NAME>
+          Color theme: a name in ~/.config/dtop/themes, or a path to a theme file
+
+          `light:<name>,dark:<name>` follows the terminal between light and dark.
+          Also set with `theme` in the config file. "default" is built in.
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -307,6 +314,94 @@ hosts:
 ```
 
 See [config.example.yaml](https://github.com/amir20/dtop/blob/main/config.example.yaml) for more examples.
+
+## Themes
+
+By default `dtop` uses your terminal's 16 colors, so it follows your terminal's color scheme. To give it
+its own colors, save a theme as `~/.config/dtop/themes/<name>.yaml` and select it with `--theme <name>`
+or `theme: <name>` in the config file. A path to a theme file works too: it can
+start with `~/`, and a relative path starts from the directory you run `dtop` in. Unlike other settings,
+`theme` in the config file also applies when you pass `--host`.
+
+Every key is optional, and a missing key keeps the built-in color. This theme shows them all with their
+defaults:
+
+```yaml
+base: # the container list and log view; auto is your terminal's colors
+  fg: auto
+  bg: auto
+usage: # CPU and memory: up to 50%, up to 80%, above
+  low: green
+  medium: yellow
+  high: red
+state: # status icon without a health check
+  running: green
+  paused: yellow
+  restarting: yellow
+  removing: yellow
+  exited: red
+  dead: red
+  created: cyan
+  unknown: gray
+health: # status icon with a health check
+  healthy: green
+  unhealthy: red
+  starting: yellow
+status: # toasts, host banners and error text
+  success: green
+  warning: yellow
+  error: red
+accent:
+  header: cyan # table header, popup borders and headings
+  marked: magenta
+  search_bar: yellow
+selected:
+  bg: auto # dark gray, or a shade of the background on a light terminal
+  fg: auto # each cell keeps its color
+popup:
+  bg: black
+  fg: auto # white, but details keep your terminal's text color on a dark terminal if base.bg is auto
+  muted: gray
+  selected_bg: darkgray
+  selected_fg: white
+search: # matches in the log view
+  match_fg: black
+  match_bg: yellow
+  current_fg: black
+  current_bg: light_magenta
+logs:
+  timestamp: yellow
+  timestamp_repeated: darkgray
+  json_key: cyan
+  json_punctuation: gray
+  json_string: white
+  json_number: yellow
+  json_true: green
+  json_false: red
+  json_null: gray
+link: auto # links are underlined, with no color of their own
+```
+
+A theme that can't be loaded stops `dtop` when you named it with `--theme`. Named in the config file,
+it only shows a warning, and `dtop` uses its built-in colors.
+
+A color is a name (`red`, `light_blue`, `darkgray`), a palette index (`0`–`255`) or a quoted hex value
+(`"#5eff6c"`). Names and indexes follow your terminal's palette, and hex values are exact. App logos keep
+their brand colors.
+
+### Light and dark
+
+Name one theme for each to follow your terminal between light and dark:
+
+```yaml
+theme:
+  light: cyberdream-light
+  dark: cyberdream-dark
+```
+
+On the command line this is `--theme light:cyberdream-light,dark:cyberdream-dark`. `dtop` asks the
+terminal for its background color every two seconds and switches when it changes. This needs a
+terminal that answers that query (OSC 11). Otherwise the dark theme is used.
 
 ## Nerd Font Icons
 

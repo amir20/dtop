@@ -7,12 +7,12 @@ use crate::ui::formatters::{
     format_bytes_per_sec, format_duration_since, format_time_elapsed, write_bytes,
 };
 use crate::ui::hyperlinks::Hyperlink;
-use crate::ui::render::UiStyles;
+use crate::ui::render::{UiStyles, fill_base_colors};
 use crate::ui::system_header::{header_height, render_system_header};
 use ratatui::{
     Frame,
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Borders, Cell, Row, Table},
 };
@@ -148,6 +148,8 @@ pub fn render_container_list(
             },
         );
     }
+
+    fill_base_colors(f.buffer_mut(), area, styles);
 }
 
 /// Read-only context for the hyperlink overlay.
@@ -476,13 +478,16 @@ fn get_status_icon<'a>(
     health: &Option<HealthStatus>,
     styles: &'a UiStyles,
 ) -> (&'a str, Style) {
+    let theme = &styles.theme;
+    let fg = |color| Style::default().fg(color);
+
     // Prioritize health status if container has health checks configured
     if let Some(health_status) = health {
         let icon = styles.icons.health(health_status);
         let style = match health_status {
-            HealthStatus::Healthy => Style::default().fg(Color::Green),
-            HealthStatus::Unhealthy => Style::default().fg(Color::Red),
-            HealthStatus::Starting => Style::default().fg(Color::Yellow),
+            HealthStatus::Healthy => fg(theme.health.healthy),
+            HealthStatus::Unhealthy => fg(theme.health.unhealthy),
+            HealthStatus::Starting => fg(theme.health.starting),
         };
         return (icon, style);
     }
@@ -490,14 +495,14 @@ fn get_status_icon<'a>(
     // Use state-based icon if no health check is configured
     let icon = styles.icons.state(state);
     let style = match state {
-        ContainerState::Running => Style::default().fg(Color::Green),
-        ContainerState::Paused => Style::default().fg(Color::Yellow),
-        ContainerState::Restarting => Style::default().fg(Color::Yellow),
-        ContainerState::Removing => Style::default().fg(Color::Yellow),
-        ContainerState::Exited => Style::default().fg(Color::Red),
-        ContainerState::Dead => Style::default().fg(Color::Red),
-        ContainerState::Created => Style::default().fg(Color::Cyan),
-        ContainerState::Unknown => Style::default().fg(Color::Gray),
+        ContainerState::Running => fg(theme.state.running),
+        ContainerState::Paused => fg(theme.state.paused),
+        ContainerState::Restarting => fg(theme.state.restarting),
+        ContainerState::Removing => fg(theme.state.removing),
+        ContainerState::Exited => fg(theme.state.exited),
+        ContainerState::Dead => fg(theme.state.dead),
+        ContainerState::Created => fg(theme.state.created),
+        ContainerState::Unknown => fg(theme.state.unknown),
     };
     (icon, style)
 }
@@ -662,6 +667,7 @@ fn list_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     #[test]
     fn test_clip_to_width_ascii() {

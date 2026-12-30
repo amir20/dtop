@@ -1,5 +1,6 @@
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -7,6 +8,7 @@ use ratatui::{
 };
 
 use crate::core::app_state::AppState;
+use crate::core::theme::{ColorPair, Theme};
 use crate::core::types::ViewState;
 
 use crate::ui::action_menu::render_action_menu;
@@ -41,37 +43,100 @@ pub struct UiStyles {
     pub app_logos: bool,
     /// Whether the terminal's background is light, for picking logo artwork
     pub light_background: bool,
+    /// Colors for what has no pre-built style above
+    pub theme: Theme,
 }
 
 impl Default for UiStyles {
     fn default() -> Self {
         Self {
-            high: Style::default().fg(Color::Red),
-            medium: Style::default().fg(Color::Yellow),
-            low: Style::default().fg(Color::Green),
-            header: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            high: Style::default(),
+            medium: Style::default(),
+            low: Style::default(),
+            header: Style::default(),
             border: Style::default(),
-            selected: Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-            marked: Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-            search_bar: Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            selected: Style::default(),
+            marked: Style::default(),
+            search_bar: Style::default(),
             icons: Icons::default(),
-            link: Style::default().add_modifier(Modifier::UNDERLINED),
+            link: Style::default(),
             hyperlinks: false,
             app_logos: false,
             light_background: false,
+            theme: Theme::default(),
         }
+        .with_theme(Theme::default(), None)
     }
 }
 
 impl UiStyles {
+    /// Applies a theme's colors, given the terminal's background if it is known.
+    ///
+    /// The default dark gray selection bar holds the terminal's text, which is
+    /// dark on a light terminal and can't be read there. No fixed text color fixes
+    /// that (light themes' "white" is often a mid gray), so on a light background
+    /// the bar is the background itself, slightly darkened, under the usual text.
+    pub fn with_theme(mut self, theme: Theme, terminal: Option<(u8, u8, u8)>) -> Self {
+        let light = theme.background(terminal).filter(|&bg| is_light(bg));
+        self.light_background = light.is_some();
+        let darken = |c: u8| (u16::from(c) * 85 / 100) as u8;
+        let selected_bg = theme.selected.bg.unwrap_or(match light {
+            Some((r, g, b)) => Color::Rgb(darken(r), darken(g), darken(b)),
+            None => Color::DarkGray,
+        });
+        let fg = |color| Style::default().fg(color);
+        let bold = |color| fg(color).add_modifier(Modifier::BOLD);
+        self.high = fg(theme.usage.high);
+        self.medium = fg(theme.usage.medium);
+        self.low = fg(theme.usage.low);
+        self.header = bold(theme.accent.header);
+        self.marked = bold(theme.accent.marked);
+        self.search_bar = bold(theme.accent.search_bar);
+        self.selected = Style::default()
+            .bg(selected_bg)
+            .add_modifier(Modifier::BOLD);
+        if let Some(color) = theme.selected.fg {
+            self.selected = self.selected.fg(color);
+        }
+        self.link = Style::default().add_modifier(Modifier::UNDERLINED);
+        if let Some(color) = theme.link {
+            self.link = self.link.fg(color);
+        }
+        self.theme = theme;
+        self
+    }
+
+    /// A popup's background. Its text keeps the terminal's color, except on a
+    /// light terminal, where that is dark and can't be read on black. A theme
+    /// with its own background says nothing about the terminal's, so it doesn't
+    /// keep it either
+    pub fn popup(&self) -> Style {
+        let style = Style::default().bg(self.theme.popup.bg);
+        let theme = &self.theme;
+        if theme.popup.fg.is_none() && theme.base.bg.is_none() && !self.light_background {
+            return style;
+        }
+        style.patch(self.popup_text())
+    }
+
+    /// Text of a popup menu
+    pub fn popup_text(&self) -> Style {
+        Style::default().fg(self.theme.popup.fg.unwrap_or(Color::White))
+    }
+
+    /// Hints and footers in popups
+    pub fn popup_muted(&self) -> Style {
+        Style::default().fg(self.theme.popup.muted)
+    }
+
+    /// The highlighted row of a popup menu
+    pub fn popup_selected(&self) -> Style {
+        Style::default()
+            .bg(self.theme.popup.selected_bg)
+            .fg(self.theme.popup.selected_fg)
+            .add_modifier(Modifier::BOLD)
+    }
+
     /// Create UiStyles with a specific icon style
     pub fn with_icon_style(icon_style: IconStyle) -> Self {
         Self {
@@ -91,22 +156,27 @@ impl UiStyles {
         self.app_logos = enabled;
         self
     }
+}
 
-    /// Adapts the selection highlight to the terminal's background, if known.
-    /// The default dark gray bar holds the theme's default text, which is dark
-    /// on a light theme and can't be read there. No fixed text color fixes that
-    /// (light themes' "white" is often a mid gray), so on a light background the
-    /// bar is the background itself, slightly darkened, under the usual text.
-    pub fn with_background(mut self, background: Option<(u8, u8, u8)>) -> Self {
-        let light = background.filter(|&bg| is_light(bg));
-        self.light_background = light.is_some();
-        if let Some((r, g, b)) = light {
-            let darken = |c: u8| (u16::from(c) * 85 / 100) as u8;
-            self.selected = self
-                .selected
-                .bg(Color::Rgb(darken(r), darken(g), darken(b)));
+/// Gives the theme's base colors to cells that would show the terminal's. A pass
+/// over the drawn cells, since log lines reset colors with their own ANSI codes
+pub(crate) fn fill_base_colors(buffer: &mut Buffer, area: Rect, styles: &UiStyles) {
+    let ColorPair { fg, bg } = styles.theme.base;
+    if fg.is_none() && bg.is_none() {
+        return;
+    }
+    for position in area.positions() {
+        let cell = &mut buffer[position];
+        if let Some(fg) = fg
+            && cell.fg == Color::Reset
+        {
+            cell.fg = fg;
         }
-        self
+        if let Some(bg) = bg
+            && cell.bg == Color::Reset
+        {
+            cell.bg = bg;
+        }
     }
 }
 
@@ -189,7 +259,7 @@ pub fn render_ui(f: &mut Frame, state: &mut AppState, styles: &UiStyles) {
     render_status_notifications(f, state, styles);
 
     // Render notification (save/reset confirmations) at the bottom
-    render_notification(f, state);
+    render_notification(f, state, styles);
 }
 
 /// Renders the search bar at the bottom of the screen (vi-style)
@@ -253,6 +323,9 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 
     let screen_area = f.area();
 
+    let warning = Style::default().fg(styles.theme.status.warning);
+    let error = Style::default().fg(styles.theme.status.error);
+
     // Stack notifications vertically from the top
     let mut y_offset = 0;
 
@@ -272,13 +345,9 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 
         let widget = Paragraph::new(Line::from(vec![Span::styled(
             text,
-            styles.medium.add_modifier(Modifier::BOLD),
+            warning.add_modifier(Modifier::BOLD),
         )]))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(styles.medium),
-        )
+        .block(Block::default().borders(Borders::ALL).border_style(warning))
         .alignment(Alignment::Left);
 
         f.render_widget(widget, area);
@@ -304,16 +373,12 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
             height: error_height,
         };
 
-        // Create error notification with red styling from UiStyles
+        // Create error notification
         let error_widget = Paragraph::new(Line::from(vec![Span::styled(
             error_text,
-            styles.high.add_modifier(Modifier::BOLD),
+            error.add_modifier(Modifier::BOLD),
         )]))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(styles.high),
-        )
+        .block(Block::default().borders(Borders::ALL).border_style(error))
         .alignment(Alignment::Left);
 
         f.render_widget(error_widget, error_area);
@@ -323,7 +388,7 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
 }
 
 /// Renders notification messages (save/reset confirmations) at the bottom center
-fn render_notification(f: &mut Frame, state: &AppState) {
+fn render_notification(f: &mut Frame, state: &AppState, styles: &UiStyles) {
     use std::time::Instant;
 
     let Some((message, expiry)) = &state.notification else {
@@ -351,11 +416,11 @@ fn render_notification(f: &mut Frame, state: &AppState) {
 
     // Use different styling based on whether it's a confirmation prompt
     let color = if state.reset_confirm_pending {
-        Color::Yellow
+        styles.theme.status.warning
     } else if state.notification_is_error {
-        Color::Red
+        styles.theme.status.error
     } else {
-        Color::Green
+        styles.theme.status.success
     };
     let border_style = Style::default().fg(color);
     let text_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
@@ -377,16 +442,24 @@ mod tests {
 
     #[test]
     fn light_background_lightens_the_selection_bar() {
-        let styles = UiStyles::default().with_background(Some((255, 255, 255)));
+        let styles = UiStyles::default().with_theme(Theme::default(), Some((255, 255, 255)));
         assert_eq!(styles.selected.bg, Some(Color::Rgb(216, 216, 216)));
         // The theme's text colors are kept, so the CPU/memory colors still show
         assert_eq!(styles.selected.fg, None);
     }
 
     #[test]
+    fn popup_text_is_readable_with_a_dark_theme_on_a_light_terminal() {
+        let mut theme = Theme::default();
+        theme.base.bg = Some(Color::Rgb(22, 24, 26));
+        let styles = UiStyles::default().with_theme(theme, Some((255, 255, 255)));
+        assert_eq!(styles.popup().fg, Some(Color::White));
+    }
+
+    #[test]
     fn dark_or_unknown_background_keeps_the_dark_gray_bar() {
         for background in [Some((30, 30, 30)), None] {
-            let styles = UiStyles::default().with_background(background);
+            let styles = UiStyles::default().with_theme(Theme::default(), background);
             assert_eq!(styles.selected, UiStyles::default().selected);
             assert_eq!(styles.selected.bg, Some(Color::DarkGray));
         }

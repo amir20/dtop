@@ -123,11 +123,15 @@ pub struct AppState {
     /// Text to put on the clipboard with OSC 52, taken by the event loop,
     /// which owns the terminal
     pub clipboard_request: Option<String>,
+    /// The terminal's latest background color, taken by the event loop
+    pub terminal_background: Option<(u8, u8, u8)>,
     /// URLs the log view drew this frame, for the event loop to write as
     /// OSC 8 hyperlinks (`ui/log_links.rs`). Rebuilt by every render.
     pub log_links: Vec<crate::ui::log_links::LogLink>,
     /// Opens Shell and Logs in a terminal pane beside dtop (`--panes`)
     pub panes: Option<crate::ui::panes::Panes>,
+    /// `--theme` for the dtop that runs in a pane
+    pub pane_theme: Option<String>,
     /// `dtop logs <id>`: the container to open the log view for once it is
     /// listed; leaving that log view quits
     pub logs_only: Option<String>,
@@ -201,8 +205,10 @@ impl AppState {
             marked_containers: HashSet::new(),
             bulk_progress: Vec::new(),
             clipboard_request: None,
+            terminal_background: None,
             log_links: Vec::new(),
             panes: None,
+            pane_theme: None,
             logs_only: None,
             quit_with_log_view: false,
             last_bulk_outcome: None,
@@ -293,6 +299,10 @@ impl AppState {
                 self.handle_container_inspected(key, restart_count, started)
             }
             AppEvent::Resize => RenderAction::Render,
+            AppEvent::TerminalBackground(color) => {
+                self.terminal_background = Some(color);
+                RenderAction::None
+            }
             AppEvent::Quit => {
                 self.should_quit = true;
                 RenderAction::None

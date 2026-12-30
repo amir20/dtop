@@ -544,6 +544,94 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_theme_colors_reach_the_screen() {
+        use crate::core::theme::Theme;
+        use ratatui::style::Color;
+
+        let mut theme = Theme::default();
+        theme.state.running = Color::Rgb(1, 2, 3);
+        theme.usage.low = Color::Indexed(208);
+        theme.accent.header = Color::Blue;
+        theme.selected.bg = Some(Color::Magenta);
+        // A light background must not override the theme's selection color
+        let styles = UiStyles::default().with_theme(theme, Some((255, 255, 255)));
+
+        let mut state = create_test_app_state();
+        state.handle_event(AppEvent::InitialContainerList(
+            "local".to_string(),
+            vec![create_test_container(
+                "abc", "nginx", "local", 10.0, 20.0, 0.0, 0.0,
+            )],
+        ));
+        press(&mut state, KeyCode::Down, KeyModifiers::NONE);
+        let buffer = render_list(&mut state, &styles, 150, 20);
+
+        let cell = |text| &buffer[find_text_position(&buffer, text).unwrap()];
+        assert_eq!(cell("Name").fg, Color::Blue);
+        assert_eq!(cell("10.0%").fg, Color::Indexed(208));
+        assert_eq!(cell("nginx").bg, Color::Magenta);
+        let icon = styles.icons.state(&ContainerState::Running);
+        assert_eq!(cell(icon).fg, Color::Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn test_theme_base_colors_fill_the_list_but_not_popups() {
+        use crate::core::theme::Theme;
+        use ratatui::style::Color;
+
+        let mut theme = Theme::default();
+        theme.base.fg = Some(Color::Rgb(1, 1, 1));
+        theme.base.bg = Some(Color::Rgb(2, 2, 2));
+        theme.popup.bg = Color::Rgb(3, 3, 3);
+        let styles = UiStyles::default().with_theme(theme, None);
+
+        let mut state = create_test_app_state();
+        let buffer = render_list(&mut state, &styles, 150, 20);
+        assert!(buffer.content.iter().all(|cell| cell.bg != Color::Reset));
+        assert!(buffer.content.iter().all(|cell| cell.fg != Color::Reset));
+
+        state.show_help = true;
+        let buffer = render_list(&mut state, &styles, 150, 40);
+        let (x, y) = find_text_position(&buffer, "Navigation").unwrap();
+        assert_eq!(buffer[(x, y)].bg, Color::Rgb(3, 3, 3));
+        assert_eq!(buffer[(0, 0)].bg, Color::Rgb(2, 2, 2));
+    }
+
+    /// Details keep the terminal's text color on a dark terminal. On a light one
+    /// that color is dark and can't be read on the popup's black
+    #[test]
+    fn test_details_popup_text_color() {
+        use crate::core::theme::Theme;
+        use ratatui::style::Color;
+
+        let mut state = create_test_app_state();
+        let key = ContainerKey::new("local".to_string(), "abc123456789".to_string());
+        state.view_state = ViewState::Details(key.clone());
+        state.handle_event(AppEvent::ContainerDetails(
+            key,
+            Ok(crate::core::types::ContainerDetails {
+                image: "nginx:alpine".to_string(),
+                ..Default::default()
+            }),
+        ));
+
+        let mut themed = Theme::default();
+        themed.popup.fg = Some(Color::Red);
+        for (styles, expected) in [
+            (UiStyles::default(), Color::Reset),
+            (
+                UiStyles::default().with_theme(Theme::default(), Some((255, 255, 255))),
+                Color::White,
+            ),
+            (UiStyles::default().with_theme(themed, None), Color::Red),
+        ] {
+            let buffer = render_list(&mut state, &styles, 100, 30);
+            let cell = &buffer[find_text_position(&buffer, "nginx:alpine").unwrap()];
+            assert_eq!(cell.fg, expected);
+        }
+    }
+
     fn dozzle_container(id: &str, name: &str, dozzle: &str) -> Container {
         let mut container = create_test_container(id, name, "local", 10.0, 20.0, 0.0, 0.0);
         container.dozzle_url = Some(dozzle.to_string());

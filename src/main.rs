@@ -36,9 +36,11 @@ use cli::config::Config;
 use cli::connect::{establish_connections, spawn_remaining_connections_handler};
 use core::app_state::AppState;
 use core::system_stats::system_stats_worker;
+use core::theme::{self, ThemeSetup, Themes};
 use core::types::{AppEvent, Column, ColumnConfig, RenderAction, SortDirection, SortState};
 use docker::connection::{DockerHost, container_manager};
 use ui::app_logos;
+use ui::appearance::BackgroundWatch;
 use ui::hyperlinks::HyperlinkMode;
 use ui::icons::{IconMode, IconStyle};
 use ui::input::keyboard_worker;
@@ -68,6 +70,12 @@ struct EventLoopConfig {
     panes: Option<ui::panes::Panes>,
     /// `dtop logs <id>`
     logs_only: Option<String>,
+    themes: Themes,
+    /// Reply to a background query still on its way
+    awaiting_background: Arc<AtomicBool>,
+    pane_theme: Option<String>,
+    /// Shown once at startup
+    theme_warning: Option<String>,
 }
 
 /// Returns custom styles for CLI help output
@@ -201,6 +209,13 @@ struct Args {
     /// The sort direction can be toggled in the UI by pressing the same key again.
     #[arg(short = 's', long = "sort", verbatim_doc_comment)]
     sort: Option<String>,
+
+    /// Color theme: a name in ~/.config/dtop/themes, or a path to a theme file
+    ///
+    /// `light:<name>,dark:<name>` follows the terminal between light and dark.
+    /// Also set with `theme` in the config file. "default" is built in.
+    #[arg(long, verbatim_doc_comment, value_name = "NAME")]
+    theme: Option<String>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -266,8 +281,13 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         // saves to the file a plain `dtop` would load (it only rewrites preference
         // keys), so it doesn't create a ~/.config/dtop/config.yaml that shadows it.
         // A found file that isn't a dtop config isn't one to write to.
-        let path = Config::load_with_path().ok().and_then(|(_, path)| path);
-        (Config::default(), path)
+        // The theme is the one setting that still applies: it isn't about hosts.
+        let (found, path) = Config::load_with_path().ok().unzip();
+        let config = Config {
+            theme: found.and_then(|config| config.theme),
+            ..Config::default()
+        };
+        (config, path.flatten())
     } else {
         // Load config file if it exists
         Config::load_with_path()?
@@ -372,6 +392,16 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .await;
     }
 
+    // Load before connecting, so a bad theme fails at once
+    let ThemeSetup {
+        themes,
+        pane_arg: pane_theme,
+        warning: theme_warning,
+    } = ThemeSetup::load(args.theme.clone(), merged_config.theme.as_ref())?;
+    if let Some(warning) = &theme_warning {
+        warn!("{warning}");
+    }
+
     // Create event channel
     let (tx, mut rx) = mpsc::channel::<AppEvent>(1000);
 
@@ -443,16 +473,18 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let icon_style = icon_mode.resolve(reply.name.as_deref());
 
     // Spawn keyboard worker in blocking thread
-    spawn_keyboard_worker(tx.clone(), keyboard_paused.clone());
+    let awaiting_background = Arc::new(AtomicBool::new(false));
+    spawn_keyboard_worker(
+        tx.clone(),
+        keyboard_paused.clone(),
+        Arc::clone(&awaiting_background),
+    );
 
     // Owned here so `cleanup_terminal` can undo what they wrote to the
     // terminal even when the event loop fails
     let app_logos = merged_config.app_logos.unwrap_or(true)
         && app_logos::terminal_supports_logos(reply.name.as_deref());
-    let mut logos = app_logos::Uploads::new(
-        app_logos,
-        reply.background.is_some_and(terminal_probe::is_light),
-    );
+    let mut logos = app_logos::Uploads::new(app_logos);
     let mut program_status = ProgramStatus::for_terminal();
 
     // Run main event loop
@@ -481,6 +513,10 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             // Like --all, the flag can only turn panes on
             panes: ui::panes::Panes::detect(args.panes || merged_config.panes.unwrap_or(false)),
             logs_only,
+            themes,
+            awaiting_background,
+            pane_theme,
+            theme_warning,
         },
     )
     .await;
@@ -530,9 +566,13 @@ fn spawn_container_manager(docker_host: DockerHost, tx: mpsc::Sender<AppEvent>) 
 }
 
 /// Spawns the keyboard input worker thread
-fn spawn_keyboard_worker(tx: mpsc::Sender<AppEvent>, paused: Arc<AtomicBool>) {
+fn spawn_keyboard_worker(
+    tx: mpsc::Sender<AppEvent>,
+    paused: Arc<AtomicBool>,
+    awaiting_background: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
-        keyboard_worker(tx, paused);
+        keyboard_worker(tx, paused, awaiting_background);
     });
 }
 
@@ -562,14 +602,26 @@ async fn run_event_loop(
     state.show_log_timestamps = config.timestamps;
     state.panes = config.panes;
     state.logs_only = config.logs_only;
+    state.pane_theme = config.pane_theme;
+    if let Some(warning) = &config.theme_warning {
+        state.show_notification_for(warning, Duration::from_secs(10), true);
+    }
     let draw_interval = Duration::from_millis(500); // Refresh UI every 500ms
     let mut last_draw = std::time::Instant::now();
 
     // Pre-allocate styles to avoid recreation every frame
-    let styles = UiStyles::with_icon_style(config.icon_style)
+    let themes = config.themes;
+    let mut terminal_background = config.background;
+    let theme = themes.pick(terminal_background);
+    theme::set_log_colors(theme.logs);
+    let mut styles = UiStyles::with_icon_style(config.icon_style)
         .with_hyperlinks(config.hyperlinks)
-        .with_background(config.background)
+        .with_theme(theme, terminal_background)
         .with_app_logos(config.app_logos);
+    logos.set_light_background(styles.light_background);
+    let follows_terminal = themes.follows_terminal() && terminal_background.is_some();
+    theme::set_log_colors_can_change(follows_terminal);
+    let mut background_watch = BackgroundWatch::new(follows_terminal, config.awaiting_background);
 
     // Which cells the terminal holds as log view hyperlinks
     let mut links = LinkWriter::default();
@@ -589,6 +641,10 @@ async fn run_event_loop(
 
         report_program_status(terminal, program_status, &state)?;
 
+        if let Some(query) = background_watch.due() {
+            write_raw(terminal, query)?;
+        }
+
         // Wait for events with timeout - handles both throttling and waiting
         let action = process_events(rx, &mut state, draw_interval).await;
 
@@ -602,6 +658,23 @@ async fn run_event_loop(
             );
         }
 
+        if let Some(color) = state.terminal_background.take()
+            && terminal_background != Some(color)
+        {
+            terminal_background = Some(color);
+            let theme = themes.pick(terminal_background);
+            theme::set_log_colors(theme.logs);
+            styles = styles.with_theme(theme, terminal_background);
+            logos.set_light_background(styles.light_background);
+            if let Some(log_state) = &mut state.log_state {
+                log_state.restyle();
+            }
+            // Redrawn cells lose their hyperlinks, so write them again
+            links.forget();
+            draw(terminal, &mut state, &styles, logos, &mut links)?;
+            last_draw = std::time::Instant::now();
+        }
+
         // Clean up expired connection errors outside of render
         cleanup_expired_errors(&mut state);
 
@@ -609,6 +682,8 @@ async fn run_event_loop(
             RenderAction::StartShell(container_key) => {
                 // Handle shell request - this takes over the terminal
                 if let Some(host) = state.connected_hosts.get(&container_key.host_id) {
+                    background_watch.settle().await;
+
                     // Pause keyboard worker during shell session
                     keyboard_paused.store(true, Ordering::Relaxed);
 
@@ -647,6 +722,7 @@ async fn run_event_loop(
         }
     }
 
+    background_watch.settle().await;
     Ok(())
 }
 
