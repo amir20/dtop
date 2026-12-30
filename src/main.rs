@@ -484,10 +484,7 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // terminal even when the event loop fails
     let app_logos = merged_config.app_logos.unwrap_or(true)
         && app_logos::terminal_supports_logos(reply.name.as_deref());
-    // A theme's own background wins over the terminal's
-    let background = themes.pick(reply.background).background(reply.background);
-    let mut logos =
-        app_logos::Uploads::new(app_logos, background.is_some_and(terminal_probe::is_light));
+    let mut logos = app_logos::Uploads::new(app_logos);
     let mut program_status = ProgramStatus::for_terminal();
 
     // Run main event loop
@@ -619,13 +616,12 @@ async fn run_event_loop(
     theme::set_log_colors(theme.logs);
     let mut styles = UiStyles::with_icon_style(config.icon_style)
         .with_hyperlinks(config.hyperlinks)
-        .with_theme(theme)
-        .with_background(theme.background(terminal_background))
+        .with_theme(theme, terminal_background)
         .with_app_logos(config.app_logos);
-    let mut background_watch = BackgroundWatch::new(
-        themes.follows_terminal() && terminal_background.is_some(),
-        config.awaiting_background,
-    );
+    logos.set_light_background(styles.light_background);
+    let follows_terminal = themes.follows_terminal() && terminal_background.is_some();
+    theme::set_log_colors_can_change(follows_terminal);
+    let mut background_watch = BackgroundWatch::new(follows_terminal, config.awaiting_background);
 
     // Which cells the terminal holds as log view hyperlinks
     let mut links = LinkWriter::default();
@@ -667,10 +663,9 @@ async fn run_event_loop(
         {
             terminal_background = Some(color);
             let theme = themes.pick(terminal_background);
-            let background = theme.background(terminal_background);
             theme::set_log_colors(theme.logs);
-            styles = styles.with_theme(theme).with_background(background);
-            logos.set_light_background(background.is_some_and(terminal_probe::is_light));
+            styles = styles.with_theme(theme, terminal_background);
+            logos.set_light_background(styles.light_background);
             if let Some(log_state) = &mut state.log_state {
                 log_state.restyle();
             }

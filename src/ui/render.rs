@@ -65,13 +65,25 @@ impl Default for UiStyles {
             light_background: false,
             theme: Theme::default(),
         }
-        .with_theme(Theme::default())
+        .with_theme(Theme::default(), None)
     }
 }
 
 impl UiStyles {
-    /// Applies a theme's colors. Call before `with_background`
-    pub fn with_theme(mut self, theme: Theme) -> Self {
+    /// Applies a theme's colors, given the terminal's background if it is known.
+    ///
+    /// The default dark gray selection bar holds the terminal's text, which is
+    /// dark on a light terminal and can't be read there. No fixed text color fixes
+    /// that (light themes' "white" is often a mid gray), so on a light background
+    /// the bar is the background itself, slightly darkened, under the usual text.
+    pub fn with_theme(mut self, theme: Theme, terminal: Option<(u8, u8, u8)>) -> Self {
+        let light = theme.background(terminal).filter(|&bg| is_light(bg));
+        self.light_background = light.is_some();
+        let darken = |c: u8| (u16::from(c) * 85 / 100) as u8;
+        let selected_bg = theme.selected.bg.unwrap_or(match light {
+            Some((r, g, b)) => Color::Rgb(darken(r), darken(g), darken(b)),
+            None => Color::DarkGray,
+        });
         let fg = |color| Style::default().fg(color);
         let bold = |color| fg(color).add_modifier(Modifier::BOLD);
         self.high = fg(theme.usage.high);
@@ -81,7 +93,7 @@ impl UiStyles {
         self.marked = bold(theme.accent.marked);
         self.search_bar = bold(theme.accent.search_bar);
         self.selected = Style::default()
-            .bg(theme.selected.bg.unwrap_or(Color::DarkGray))
+            .bg(selected_bg)
             .add_modifier(Modifier::BOLD);
         if let Some(color) = theme.selected.fg {
             self.selected = self.selected.fg(color);
@@ -142,25 +154,6 @@ impl UiStyles {
     /// Enable or disable app logos before container names
     pub fn with_app_logos(mut self, enabled: bool) -> Self {
         self.app_logos = enabled;
-        self
-    }
-
-    /// Adapts the selection highlight to the terminal's background, if known.
-    /// The default dark gray bar holds the theme's default text, which is dark
-    /// on a light theme and can't be read there. No fixed text color fixes that
-    /// (light themes' "white" is often a mid gray), so on a light background the
-    /// bar is the background itself, slightly darkened, under the usual text.
-    pub fn with_background(mut self, background: Option<(u8, u8, u8)>) -> Self {
-        let light = background.filter(|&bg| is_light(bg));
-        self.light_background = light.is_some();
-        if let Some((r, g, b)) = light
-            && self.theme.selected.bg.is_none()
-        {
-            let darken = |c: u8| (u16::from(c) * 85 / 100) as u8;
-            self.selected = self
-                .selected
-                .bg(Color::Rgb(darken(r), darken(g), darken(b)));
-        }
         self
     }
 }
@@ -449,7 +442,7 @@ mod tests {
 
     #[test]
     fn light_background_lightens_the_selection_bar() {
-        let styles = UiStyles::default().with_background(Some((255, 255, 255)));
+        let styles = UiStyles::default().with_theme(Theme::default(), Some((255, 255, 255)));
         assert_eq!(styles.selected.bg, Some(Color::Rgb(216, 216, 216)));
         // The theme's text colors are kept, so the CPU/memory colors still show
         assert_eq!(styles.selected.fg, None);
@@ -459,16 +452,14 @@ mod tests {
     fn popup_text_is_readable_with_a_dark_theme_on_a_light_terminal() {
         let mut theme = Theme::default();
         theme.base.bg = Some(Color::Rgb(22, 24, 26));
-        let styles = UiStyles::default()
-            .with_theme(theme)
-            .with_background(theme.background(Some((255, 255, 255))));
+        let styles = UiStyles::default().with_theme(theme, Some((255, 255, 255)));
         assert_eq!(styles.popup().fg, Some(Color::White));
     }
 
     #[test]
     fn dark_or_unknown_background_keeps_the_dark_gray_bar() {
         for background in [Some((30, 30, 30)), None] {
-            let styles = UiStyles::default().with_background(background);
+            let styles = UiStyles::default().with_theme(Theme::default(), background);
             assert_eq!(styles.selected, UiStyles::default().selected);
             assert_eq!(styles.selected.bg, Some(Color::DarkGray));
         }

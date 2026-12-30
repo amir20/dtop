@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ratatui::style::Color;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -195,7 +196,7 @@ impl Theme {
         }
 
         let path = if Self::is_path(name) {
-            PathBuf::from(name)
+            expand_home(name)
         } else {
             let dir = dir.ok_or("cannot find the home directory to load themes from")?;
             ["yaml", "yml"]
@@ -214,6 +215,14 @@ impl Theme {
         // An empty or comment-only file is the built-in theme
         let theme: Option<Self> = serde_norway::from_str(yaml)?;
         Ok(theme.unwrap_or_default())
+    }
+}
+
+/// A path with a leading `~/` resolved, which no shell does for the config file
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
     }
 }
 
@@ -261,7 +270,7 @@ impl ThemeChoice {
 
     /// The `--theme` value for a dtop that may start in another directory
     pub fn to_arg(&self) -> Result<String, String> {
-        let absolute = |name: &str| match std::path::absolute(name) {
+        let absolute = |name: &str| match std::path::absolute(expand_home(name)) {
             Ok(path) if Theme::is_path(name) => path.to_string_lossy().into_owned(),
             _ => name.to_string(),
         };
@@ -353,6 +362,18 @@ pub fn set_log_colors(colors: LogColors) {
     }
 }
 
+// Whether a light/dark switch can change the log colors while dtop runs
+static LOG_COLORS_CAN_CHANGE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_log_colors_can_change(can_change: bool) {
+    LOG_COLORS_CAN_CHANGE.store(can_change, Ordering::Relaxed);
+}
+
+/// Whether log lines must keep what they need to be colored again
+pub fn log_colors_can_change() -> bool {
+    LOG_COLORS_CAN_CHANGE.load(Ordering::Relaxed)
+}
+
 pub fn log_colors() -> LogColors {
     LOG_COLORS
         .read()
@@ -438,6 +459,16 @@ mod tests {
         assert_eq!(by_name.unwrap().accent.header, Color::Blue);
         assert_eq!(by_path.unwrap().accent.header, Color::Blue);
         assert!(missing.unwrap_err().contains("theme 'nope' not found"));
+    }
+
+    #[test]
+    fn a_path_can_start_with_the_home_directory() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_home("~/mine.yaml"), home.join("mine.yaml"));
+        assert_eq!(expand_home("/a/~/b.yaml"), PathBuf::from("/a/~/b.yaml"));
+        // A pane's dtop gets the same file
+        let arg = ThemeChoice::Name("~/mine.yaml".to_string()).to_arg();
+        assert_eq!(arg.unwrap(), home.join("mine.yaml").to_string_lossy());
     }
 
     #[test]

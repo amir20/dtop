@@ -101,10 +101,10 @@ pub struct Uploads {
 }
 
 impl Uploads {
-    pub fn new(enabled: bool, light_background: bool) -> Self {
+    pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            light_background,
+            light_background: false,
             sent: HashSet::new(),
             resolved: HashMap::new(),
         }
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn forget_sent_drops_every_upload() {
-        let mut uploads = Uploads::new(true, false);
+        let mut uploads = Uploads::new(true);
         uploads.sent.insert(Logo(0));
         assert!(!uploads.delete_all().is_empty());
         uploads.forget_sent();

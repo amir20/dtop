@@ -20,6 +20,7 @@ A terminal based dashboard for Docker that monitors multiple hosts in real-time.
 - 🔍 **Dozzle** - Supports opening Dozzle links via keyboard shortcuts
 - 📝 **Log streaming** - View container logs in real-time
 - 🪟 **Native panes** - Shells and logs open in a tmux or Rex pane beside the list with `--panes`
+- 🎨 **Themes** - Your own colors, switching with your terminal between light and dark
 - 🦖 **Native [Rex](https://www.superlogical.com/rex) support** - App logos and tab status
 
 ## Roadmap
@@ -318,8 +319,9 @@ See [config.example.yaml](https://github.com/amir20/dtop/blob/main/config.exampl
 
 By default `dtop` uses your terminal's 16 colors, so it follows your terminal's color scheme. To give it
 its own colors, save a theme as `~/.config/dtop/themes/<name>.yaml` and select it with `--theme <name>`
-or `theme: <name>` in the config file. A path to a theme file works too. Unlike other settings, `theme` in
-the config file also applies when you pass `--host`.
+or `theme: <name>` in the config file. A path to a theme file works too: it can
+start with `~/`, and a relative path starts from the directory you run `dtop` in. Unlike other settings,
+`theme` in the config file also applies when you pass `--host`.
 
 Every key is optional, and a missing key keeps the built-in color. This theme shows them all with their
 defaults:

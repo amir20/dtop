@@ -555,9 +555,7 @@ mod tests {
         theme.accent.header = Color::Blue;
         theme.selected.bg = Some(Color::Magenta);
         // A light background must not override the theme's selection color
-        let styles = UiStyles::default()
-            .with_theme(theme)
-            .with_background(Some((255, 255, 255)));
+        let styles = UiStyles::default().with_theme(theme, Some((255, 255, 255)));
 
         let mut state = create_test_app_state();
         state.handle_event(AppEvent::InitialContainerList(
@@ -586,7 +584,7 @@ mod tests {
         theme.base.fg = Some(Color::Rgb(1, 1, 1));
         theme.base.bg = Some(Color::Rgb(2, 2, 2));
         theme.popup.bg = Color::Rgb(3, 3, 3);
-        let styles = UiStyles::default().with_theme(theme);
+        let styles = UiStyles::default().with_theme(theme, None);
 
         let mut state = create_test_app_state();
         let buffer = render_list(&mut state, &styles, 150, 20);
@@ -623,10 +621,10 @@ mod tests {
         for (styles, expected) in [
             (UiStyles::default(), Color::Reset),
             (
-                UiStyles::default().with_background(Some((255, 255, 255))),
+                UiStyles::default().with_theme(Theme::default(), Some((255, 255, 255))),
                 Color::White,
             ),
-            (UiStyles::default().with_theme(themed), Color::Red),
+            (UiStyles::default().with_theme(themed, None), Color::Red),
         ] {
             let buffer = render_list(&mut state, &styles, 100, 30);
             let cell = &buffer[find_text_position(&buffer, "nginx:alpine").unwrap()];

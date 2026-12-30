@@ -79,7 +79,8 @@ pub struct LogEntry {
     /// when that repeats `timestamp` (see `timestamp_prefix`). Shown next to
     /// dtop's own timestamp, so the line carries the time once.
     pub without_own_timestamp: Option<Text<'static>>,
-    /// The message of a JSON line, to color it again when the theme changes
+    /// The message of a JSON line, to color it again when the theme changes.
+    /// Only kept when it can (`theme::log_colors_can_change`)
     json: Option<Box<str>>,
 }
 
@@ -146,7 +147,7 @@ impl LogEntry {
                 timestamp,
                 text: json_formatter::format_json_as_text(&json_value),
                 without_own_timestamp: None,
-                json: Some(message.into()),
+                json: theme::log_colors_can_change().then(|| message.into()),
             });
         }
 
@@ -665,6 +666,27 @@ mod tests {
             1,
             "JSON should be formatted on a single line"
         );
+    }
+
+    #[test]
+    fn test_restyle_colors_loaded_json_lines_again() {
+        // Only makes entries keep their JSON, so it can't disturb other tests
+        theme::set_log_colors_can_change(true);
+        let json = LogEntry::parse(r#"2025-10-28T12:34:56.789Z {"level":"info"}"#).unwrap();
+        let plain = LogEntry::parse("2025-10-28T12:34:56.789Z plain").unwrap();
+
+        let mut state = crate::core::types::LogState::new(
+            ContainerKey::new("local".to_string(), "abc".to_string()),
+            None,
+        );
+        state.log_entries = vec![json.clone(), plain.clone()];
+        // Stands in for lines styled with another theme's colors
+        state.log_entries[0].text = Text::raw("old colors");
+        state.restyle();
+
+        assert_eq!(state.log_entries[0].text, json.text);
+        assert_eq!(state.log_entries[1].text, plain.text);
+        assert_eq!(state.formatted_lines[0], json.format(true, false));
     }
 
     #[test]

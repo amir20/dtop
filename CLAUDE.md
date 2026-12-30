@@ -220,8 +220,8 @@ crossterm 0.29 can't parse the report and drops all later input (crossterm#1104)
 
 `base` colors are applied by `ui/render.rs::fill_base_colors` after the list or log view is drawn,
 to the cells still on the terminal's colors. Log colors are a process global (`set_log_colors`),
-since lines are styled where they are parsed. JSON lines keep their message to be colored again. App logos keep their brand colors. `--panes`
-forwards `--theme` to the pane's dtop.
+since lines are styled where they are parsed. With a pair, JSON lines keep their message to be
+colored again. App logos keep their brand colors. `--panes` forwards `--theme` to the pane's dtop.
 
 See `config.example.yaml` for a complete example.
 
