@@ -95,10 +95,13 @@ impl UiStyles {
     }
 
     /// A popup's background. Its text keeps the terminal's color, except on a
-    /// light terminal, where that is dark and can't be read on black
+    /// light terminal, where that is dark and can't be read on black. A theme
+    /// with its own background says nothing about the terminal's, so it doesn't
+    /// keep it either
     pub fn popup(&self) -> Style {
         let style = Style::default().bg(self.theme.popup.bg);
-        if self.theme.popup.fg.is_none() && !self.light_background {
+        let theme = &self.theme;
+        if theme.popup.fg.is_none() && theme.base.bg.is_none() && !self.light_background {
             return style;
         }
         style.patch(self.popup_text())
@@ -450,6 +453,16 @@ mod tests {
         assert_eq!(styles.selected.bg, Some(Color::Rgb(216, 216, 216)));
         // The theme's text colors are kept, so the CPU/memory colors still show
         assert_eq!(styles.selected.fg, None);
+    }
+
+    #[test]
+    fn popup_text_is_readable_with_a_dark_theme_on_a_light_terminal() {
+        let mut theme = Theme::default();
+        theme.base.bg = Some(Color::Rgb(22, 24, 26));
+        let styles = UiStyles::default()
+            .with_theme(theme)
+            .with_background(theme.background(Some((255, 255, 255))));
+        assert_eq!(styles.popup().fg, Some(Color::White));
     }
 
     #[test]

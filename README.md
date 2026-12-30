@@ -232,6 +232,12 @@ Options:
 
           The sort direction can be toggled in the UI by pressing the same key again.
 
+      --theme <NAME>
+          Color theme: a name in ~/.config/dtop/themes, or a path to a theme file
+
+          `light:<name>,dark:<name>` follows the terminal between light and dark.
+          Also set with `theme` in the config file. "default" is built in.
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -352,7 +358,7 @@ selected:
   fg: auto # each cell keeps its color
 popup:
   bg: black
-  fg: auto # white, but details keep your terminal's text color on a dark terminal
+  fg: auto # white, but details keep your terminal's text color on a dark terminal if base.bg is auto
   muted: gray
   selected_bg: darkgray
   selected_fg: white

@@ -9,6 +9,7 @@
   const sectionMarkers = [
     { marker: "# == Hosts ==", label: "Hosts", description: "Docker hosts to monitor" },
     { marker: "# == Icons ==", label: "Icons", description: "Icon style for the UI" },
+    { marker: "# == Theme ==", label: "Theme", description: "Colors for the UI, with light and dark switching" },
     { marker: "# == All ==", label: "Show All", description: "Show all containers including stopped" },
     { marker: "# == Sort ==", label: "Sort", description: "Default sort field for container list" },
     { marker: "# == Hyperlinks ==", label: "Hyperlinks", description: "Clickable container names linking to Dozzle" },

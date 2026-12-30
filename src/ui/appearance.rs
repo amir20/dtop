@@ -70,6 +70,8 @@ pub enum Collected {
 #[derive(Default)]
 pub struct BackgroundReply {
     body: Option<String>,
+    /// The last key was Esc, which may be the start of a reply split over two reads
+    after_esc: bool,
 }
 
 impl BackgroundReply {
@@ -79,7 +81,8 @@ impl BackgroundReply {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
 
         let Some(body) = &mut self.body else {
-            if alt && key.code == KeyCode::Char(']') {
+            let after_esc = std::mem::replace(&mut self.after_esc, key.code == KeyCode::Esc);
+            if (alt || after_esc) && key.code == KeyCode::Char(']') {
                 self.body = Some(String::new());
                 return Collected::Part;
             }
@@ -159,6 +162,25 @@ mod tests {
             reply.feed(key('\\', KeyModifiers::NONE)),
             Collected::Background((22, 24, 26))
         );
+    }
+
+    /// The Esc has to pass, since it may be a typed one. The rest must not be
+    /// typed into dtop, where `/` opens the search
+    #[test]
+    fn reads_a_reply_with_a_split_start() {
+        let mut reply = BackgroundReply::default();
+        assert_eq!(reply.feed(KeyCode::Esc.into()), Collected::Key);
+        for c in "]11;rgb:ffff/ffff/ffff".chars() {
+            assert_eq!(reply.feed(key(c, KeyModifiers::NONE)), Collected::Part);
+        }
+        assert_eq!(
+            reply.feed(key('\\', KeyModifiers::ALT)),
+            Collected::Background((255, 255, 255))
+        );
+        // Without an Esc right before it, `]` is an ordinary key
+        reply.feed(KeyCode::Esc.into());
+        reply.feed(key('j', KeyModifiers::NONE));
+        assert_eq!(reply.feed(key(']', KeyModifiers::NONE)), Collected::Key);
     }
 
     #[test]
