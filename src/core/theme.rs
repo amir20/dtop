@@ -101,55 +101,37 @@ colors!(
     }
 );
 
-/// The selected row of the container list
+colors!(PopupColors {
+    bg: Color::Black,
+    fg: Color::White,
+    muted: Color::Gray,
+    selected_bg: Color::DarkGray,
+    selected_fg: Color::White,
+});
+
+/// A text and background color, each left alone when `auto`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SelectedColors {
-    /// `auto` is dark gray, or a shade of the background on a light terminal
+pub struct ColorPair {
+    #[serde(deserialize_with = "auto_color")]
+    pub fg: Option<Color>,
     #[serde(deserialize_with = "auto_color")]
     pub bg: Option<Color>,
-    /// `auto` keeps each cell's color
-    #[serde(deserialize_with = "auto_color")]
-    pub fg: Option<Color>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PopupColors {
-    #[serde(deserialize_with = "color")]
-    pub bg: Color,
-    /// `auto` is white in menus and the terminal's text color in details
-    #[serde(deserialize_with = "auto_color")]
-    pub fg: Option<Color>,
-    #[serde(deserialize_with = "color")]
-    pub muted: Color,
-    #[serde(deserialize_with = "color")]
-    pub selected_bg: Color,
-    #[serde(deserialize_with = "color")]
-    pub selected_fg: Color,
-}
-
-impl Default for PopupColors {
-    fn default() -> Self {
-        Self {
-            bg: Color::Black,
-            fg: None,
-            muted: Color::Gray,
-            selected_bg: Color::DarkGray,
-            selected_fg: Color::White,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
+    /// The container list and log view. `auto` is the terminal's own colors
+    pub base: ColorPair,
     pub usage: UsageColors,
     pub state: StateColors,
     pub health: HealthColors,
     pub status: StatusColors,
     pub accent: AccentColors,
-    pub selected: SelectedColors,
+    /// The selected row. `auto` background is dark gray, or a shade of a light
+    /// background. `auto` text keeps each cell's color
+    pub selected: ColorPair,
     pub popup: PopupColors,
     pub search: SearchColors,
     pub logs: LogColors,
@@ -163,6 +145,15 @@ impl Theme {
     pub fn load(name: &str) -> Result<Self, String> {
         let dir = dirs::home_dir().map(|home| home.join(".config").join("dtop").join("themes"));
         Self::load_in(name, dir.as_deref())
+    }
+
+    /// The background dtop draws on, if its RGB value is known
+    pub fn background(&self, terminal: Option<(u8, u8, u8)>) -> Option<(u8, u8, u8)> {
+        match self.base.bg {
+            None => terminal,
+            Some(Color::Rgb(r, g, b)) => Some((r, g, b)),
+            Some(_) => None,
+        }
     }
 
     /// Whether `name` is a file path rather than a theme name
@@ -291,6 +282,17 @@ mod tests {
         assert_eq!(by_name.unwrap().accent.header, Color::Blue);
         assert_eq!(by_path.unwrap().accent.header, Color::Blue);
         assert!(missing.unwrap_err().contains("theme 'nope' not found"));
+    }
+
+    #[test]
+    fn background_follows_the_theme() {
+        let terminal = Some((1, 2, 3));
+        let mut theme = Theme::default();
+        assert_eq!(theme.background(terminal), terminal);
+        theme.base.bg = Some(Color::Rgb(4, 5, 6));
+        assert_eq!(theme.background(terminal), Some((4, 5, 6)));
+        theme.base.bg = Some(Color::Blue);
+        assert_eq!(theme.background(terminal), None);
     }
 
     #[test]

@@ -577,6 +577,54 @@ mod tests {
         assert_eq!(cell(icon).fg, Color::Rgb(1, 2, 3));
     }
 
+    #[test]
+    fn test_theme_base_colors_fill_the_list_but_not_popups() {
+        use crate::core::theme::Theme;
+        use ratatui::style::Color;
+
+        let mut theme = Theme::default();
+        theme.base.fg = Some(Color::Rgb(1, 1, 1));
+        theme.base.bg = Some(Color::Rgb(2, 2, 2));
+        theme.popup.bg = Color::Rgb(3, 3, 3);
+        let styles = UiStyles::default().with_theme(theme);
+
+        let mut state = create_test_app_state();
+        let buffer = render_list(&mut state, &styles, 150, 20);
+        assert!(buffer.content.iter().all(|cell| cell.bg != Color::Reset));
+        assert!(buffer.content.iter().all(|cell| cell.fg != Color::Reset));
+
+        state.show_help = true;
+        let buffer = render_list(&mut state, &styles, 150, 40);
+        let (x, y) = find_text_position(&buffer, "Navigation").unwrap();
+        assert_eq!(buffer[(x, y)].bg, Color::Rgb(3, 3, 3));
+        assert_eq!(buffer[(0, 0)].bg, Color::Rgb(2, 2, 2));
+    }
+
+    /// Text in the details popup must not take the terminal's text color, which
+    /// is dark on a light theme and can't be read on the popup's black
+    #[test]
+    fn test_details_popup_text_has_its_own_color() {
+        use ratatui::style::Color;
+
+        let mut state = create_test_app_state();
+        let key = ContainerKey::new("local".to_string(), "abc123456789".to_string());
+        state.view_state = ViewState::Details(key.clone());
+        state.handle_event(AppEvent::ContainerDetails(
+            key,
+            Ok(crate::core::types::ContainerDetails {
+                image: "nginx:alpine".to_string(),
+                ..Default::default()
+            }),
+        ));
+        let buffer = render_list(&mut state, &UiStyles::default(), 100, 30);
+
+        for text in ["Image", "nginx:alpine"] {
+            let cell = &buffer[find_text_position(&buffer, text).unwrap()];
+            assert_ne!(cell.fg, Color::Reset, "{text}");
+            assert_eq!(cell.bg, Color::Black, "{text}");
+        }
+    }
+
     fn dozzle_container(id: &str, name: &str, dozzle: &str) -> Container {
         let mut container = create_test_container(id, name, "local", 10.0, 20.0, 0.0, 0.0);
         container.dozzle_url = Some(dozzle.to_string());

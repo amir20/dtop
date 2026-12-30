@@ -12,7 +12,7 @@ use crate::core::log_wrap::{wrap_breaks, wrap_into};
 use crate::core::types::ContainerKey;
 
 use super::log_links::{LogLink, link_pieces};
-use super::render::UiStyles;
+use super::render::{UiStyles, fill_base_colors};
 
 /// Find the entry index and sub-line offset for a given visual line position.
 /// Returns (entry_index, sub_line_offset) where sub_line_offset is the number
@@ -225,6 +225,8 @@ pub fn render_log_view(
     let scrollbar = Scrollbar::default().orientation(ScrollbarOrientation::VerticalRight);
 
     f.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
+
+    fill_base_colors(f.buffer_mut(), area, styles);
 }
 
 #[cfg(test)]

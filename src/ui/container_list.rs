@@ -7,7 +7,7 @@ use crate::ui::formatters::{
     format_bytes_per_sec, format_duration_since, format_time_elapsed, write_bytes,
 };
 use crate::ui::hyperlinks::Hyperlink;
-use crate::ui::render::UiStyles;
+use crate::ui::render::{UiStyles, fill_base_colors};
 use crate::ui::system_header::{header_height, render_system_header};
 use ratatui::{
     Frame,
@@ -148,6 +148,8 @@ pub fn render_container_list(
             },
         );
     }
+
+    fill_base_colors(f.buffer_mut(), area, styles);
 }
 
 /// Read-only context for the hyperlink overlay.

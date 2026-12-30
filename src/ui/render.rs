@@ -1,5 +1,6 @@
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -7,7 +8,7 @@ use ratatui::{
 };
 
 use crate::core::app_state::AppState;
-use crate::core::theme::Theme;
+use crate::core::theme::{ColorPair, Theme};
 use crate::core::types::ViewState;
 
 use crate::ui::action_menu::render_action_menu;
@@ -93,15 +94,14 @@ impl UiStyles {
         self
     }
 
-    /// A popup's background, and its text color if the theme sets one
+    /// A popup's text and background
     pub fn popup(&self) -> Style {
-        let style = Style::default().bg(self.theme.popup.bg);
-        self.theme.popup.fg.map_or(style, |color| style.fg(color))
+        self.popup_text().bg(self.theme.popup.bg)
     }
 
     /// Text of a popup menu
     pub fn popup_text(&self) -> Style {
-        Style::default().fg(self.theme.popup.fg.unwrap_or(Color::White))
+        Style::default().fg(self.theme.popup.fg)
     }
 
     /// Hints and footers in popups
@@ -154,6 +154,28 @@ impl UiStyles {
                 .bg(Color::Rgb(darken(r), darken(g), darken(b)));
         }
         self
+    }
+}
+
+/// Gives the theme's base colors to cells that would show the terminal's. A pass
+/// over the drawn cells, since log lines reset colors with their own ANSI codes
+pub(crate) fn fill_base_colors(buffer: &mut Buffer, area: Rect, styles: &UiStyles) {
+    let ColorPair { fg, bg } = styles.theme.base;
+    if fg.is_none() && bg.is_none() {
+        return;
+    }
+    for position in area.positions() {
+        let cell = &mut buffer[position];
+        if let Some(fg) = fg
+            && cell.fg == Color::Reset
+        {
+            cell.fg = fg;
+        }
+        if let Some(bg) = bg
+            && cell.bg == Color::Reset
+        {
+            cell.bg = bg;
+        }
     }
 }
 

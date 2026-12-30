@@ -275,8 +275,13 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         // saves to the file a plain `dtop` would load (it only rewrites preference
         // keys), so it doesn't create a ~/.config/dtop/config.yaml that shadows it.
         // A found file that isn't a dtop config isn't one to write to.
-        let path = Config::load_with_path().ok().and_then(|(_, path)| path);
-        (Config::default(), path)
+        // The theme is the one setting that still applies: it isn't about hosts.
+        let (found, path) = Config::load_with_path().ok().unzip();
+        let config = Config {
+            theme: found.and_then(|config| config.theme),
+            ..Config::default()
+        };
+        (config, path.flatten())
     } else {
         // Load config file if it exists
         Config::load_with_path()?
@@ -476,10 +481,10 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // terminal even when the event loop fails
     let app_logos = merged_config.app_logos.unwrap_or(true)
         && app_logos::terminal_supports_logos(reply.name.as_deref());
-    let mut logos = app_logos::Uploads::new(
-        app_logos,
-        reply.background.is_some_and(terminal_probe::is_light),
-    );
+    // A theme's own background wins over the terminal's
+    let background = theme.background(reply.background);
+    let mut logos =
+        app_logos::Uploads::new(app_logos, background.is_some_and(terminal_probe::is_light));
     let mut program_status = ProgramStatus::for_terminal();
 
     // Run main event loop
@@ -493,7 +498,7 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         &mut program_status,
         EventLoopConfig {
             icon_style,
-            background: reply.background,
+            background,
             app_logos,
             hyperlinks,
             show_all,

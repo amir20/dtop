@@ -312,13 +312,16 @@ See [config.example.yaml](https://github.com/amir20/dtop/blob/main/config.exampl
 
 By default `dtop` uses your terminal's 16 colors, so it follows your terminal's color scheme. To give it
 its own colors, save a theme as `~/.config/dtop/themes/<name>.yaml` and select it with `--theme <name>`
-or `theme: <name>` in the config file. A path to a theme file works too. Like other settings, `theme` in
-the config file doesn't apply when you pass `--host`, so use `--theme` there.
+or `theme: <name>` in the config file. A path to a theme file works too. Unlike other settings, `theme` in
+the config file also applies when you pass `--host`.
 
 Every key is optional, and a missing key keeps the built-in color. This theme shows them all with their
 defaults:
 
 ```yaml
+base: # the container list and log view; auto is your terminal's colors
+  fg: auto
+  bg: auto
 usage: # CPU and memory: up to 50%, up to 80%, above
   low: green
   medium: yellow
@@ -349,7 +352,7 @@ selected:
   fg: auto # each cell keeps its color
 popup:
   bg: black
-  fg: auto # white in menus, the terminal's text color in details
+  fg: white
   muted: gray
   selected_bg: darkgray
   selected_fg: white

@@ -156,6 +156,9 @@ timestamps: true
 # Open Shell and Logs in a tmux or Rex pane beside dtop (default: false; same as --panes)
 panes: false
 
+# Theme in ~/.config/dtop/themes, or a path to a theme file (same as --theme)
+theme: cyberdream
+
 # Show all containers (default: false, shows only running containers)
 # Set to true to show all containers including stopped, exited, and paused containers
 all: false
@@ -197,6 +200,20 @@ Global config options:
 - `app_logos`: Show app logos next to container names where the terminal supports them (default: true)
 - `panes`: Open Shell and Logs in a tmux or Rex pane (default: false). Like `all`, `--panes` can only
   turn it on; not saved by Ctrl-S
+- `theme`: Color theme name or file path (default: built-in colors). `--theme` takes precedence.
+  It is the one config setting that applies with `--host`. A missing or invalid theme is an error
+
+### Themes
+
+`core/theme.rs::Theme` holds every themeable color, loaded from `~/.config/dtop/themes/<name>.yaml`.
+Every key is optional and unknown keys are errors. When you add a color:
+- Add it to `Theme` with today's color as its default. Don't write `Color::*` in rendering code.
+- Add it to the example in the README's Themes section (a test checks it equals the defaults).
+
+`base` colors are applied by `ui/render.rs::fill_base_colors` after the list or log view is drawn,
+to the cells still on the terminal's colors. Log colors are a process global (`set_log_colors`),
+since lines are styled where they are parsed. App logos keep their brand colors. `--panes`
+forwards `--theme` to the pane's dtop.
 
 See `config.example.yaml` for a complete example.
 
@@ -685,8 +702,8 @@ behaves as before. `panes: true` in the config file does the same as the flag:
   pane closes when dtop exits.
 - `dtop logs <id>` is the normal TUI with `AppState::logs_only` set: the log view opens when the
   container (matched by ID prefix) is first listed, and leaving it quits.
-- The pane's dtop gets only `--host`, so the config file's host name, filters and display
-  settings don't apply there. Each pane opens its own connection (a fork can't reuse the
+- The pane's dtop gets only `--host` and `--theme`, so the config file's host name, filters and
+  display settings don't apply there. Each pane opens its own connection (a fork can't reuse the
   parent's, since the multiplexer starts the pane's process).
 
 ### Piped Output (snapshot)
