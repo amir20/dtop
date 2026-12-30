@@ -183,6 +183,8 @@ impl ContainerKey {
 
 #[derive(Debug)]
 pub enum AppEvent {
+    /// The terminal's answer to a background color query
+    TerminalBackground((u8, u8, u8)),
     /// Initial list of containers when app starts for a specific host
     InitialContainerList(HostId, Vec<Container>),
     /// A new container was created/started (host_id is in the Container)
@@ -538,6 +540,14 @@ impl LogState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_entries(&mut self, entries: Vec<crate::docker::logs::LogEntry>) {
         self.log_entries = entries;
+        self.reformat();
+    }
+
+    /// Applies changed log colors to the loaded lines
+    pub fn restyle(&mut self) {
+        self.log_entries
+            .iter_mut()
+            .for_each(|entry| entry.restyle());
         self.reformat();
     }
 

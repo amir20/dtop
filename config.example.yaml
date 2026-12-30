@@ -37,6 +37,10 @@ icons: auto
 # A path to a theme file works too. "default" is built in.
 # Same as --theme. See "Themes" in the README for the keys.
 # theme: cyberdream
+# Or one for each, to follow the terminal between light and dark:
+# theme:
+#   light: cyberdream-light
+#   dark: cyberdream-dark
 
 # == All ==
 # Whether to show all containers including stopped, exited, and paused.

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::core::theme::ThemeChoice;
+
 /// Configuration for a single Docker host
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct HostConfig {
@@ -67,9 +69,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panes: Option<bool>,
 
-    /// Theme name in ~/.config/dtop/themes, or a path to a theme file
+    /// Theme name in ~/.config/dtop/themes or path to a theme file, or one
+    /// of each for `light` and `dark`
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub theme: Option<String>,
+    pub theme: Option<ThemeChoice>,
 }
 
 impl Config {
@@ -316,7 +319,19 @@ hosts:
     #[test]
     fn test_yaml_theme() {
         let config: Config = serde_norway::from_str("theme: cyberdream").unwrap();
-        assert_eq!(config.theme.as_deref(), Some("cyberdream"));
+        assert_eq!(
+            config.theme,
+            Some(ThemeChoice::Name("cyberdream".to_string()))
+        );
+
+        let config: Config = serde_norway::from_str("theme:\n  light: day\n  dark: night").unwrap();
+        assert_eq!(
+            config.theme,
+            Some(ThemeChoice::Pair {
+                light: "day".to_string(),
+                dark: "night".to_string(),
+            })
+        );
     }
 
     #[test]

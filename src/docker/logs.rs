@@ -79,6 +79,8 @@ pub struct LogEntry {
     /// when that repeats `timestamp` (see `timestamp_prefix`). Shown next to
     /// dtop's own timestamp, so the line carries the time once.
     pub without_own_timestamp: Option<Text<'static>>,
+    /// The message of a JSON line, to color it again when the theme changes
+    json: Option<Box<str>>,
 }
 
 impl LogEntry {
@@ -144,6 +146,7 @@ impl LogEntry {
                 timestamp,
                 text: json_formatter::format_json_as_text(&json_value),
                 without_own_timestamp: None,
+                json: Some(message.into()),
             });
         }
 
@@ -157,7 +160,17 @@ impl LogEntry {
             timestamp,
             text: ansi_text(message),
             without_own_timestamp,
+            json: None,
         })
+    }
+
+    /// Colors a JSON line with the current log colors
+    pub fn restyle(&mut self) {
+        if let Some(message) = &self.json
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+        {
+            self.text = json_formatter::format_json_as_text(&value);
+        }
     }
 }
 

@@ -378,6 +378,20 @@ A color is a name (`red`, `light_blue`, `darkgray`), a palette index (`0`–`255
 (`"#5eff6c"`). Names and indexes follow your terminal's palette, and hex values are exact. App logos keep
 their brand colors.
 
+### Light and dark
+
+Name one theme for each to follow your terminal between light and dark:
+
+```yaml
+theme:
+  light: cyberdream-light
+  dark: cyberdream-dark
+```
+
+On the command line this is `--theme light:cyberdream-light,dark:cyberdream-dark`. `dtop` asks the
+terminal for its background color every two seconds and switches when it changes. This needs a
+terminal that answers that query (OSC 11). Otherwise the dark theme is used.
+
 ## Nerd Font Icons
 
 `dtop` supports [Nerd Fonts](https://www.nerdfonts.com/) for enhanced icon display. Nerd Fonts are fonts that have been patched to include additional glyphs and icons commonly used in terminal applications.

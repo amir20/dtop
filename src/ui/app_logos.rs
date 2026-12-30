@@ -143,6 +143,14 @@ impl Uploads {
         out
     }
 
+    /// Switches to the artwork for a light or dark background
+    pub fn set_light_background(&mut self, light_background: bool) {
+        if self.light_background != light_background {
+            self.light_background = light_background;
+            self.resolved.clear();
+        }
+    }
+
     /// Forgets what was uploaded, so the next frame uploads every logo again.
     /// For when the terminal dropped its images (dtop re-entered the
     /// alternate screen after a shell session)

@@ -1,12 +1,15 @@
 //! Color themes, loaded from `~/.config/dtop/themes/<name>.yaml`.
 //!
 //! Every key is optional. A missing key keeps the built-in color.
+//! A light and a dark theme can be named, to follow the terminal.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use ratatui::style::Color;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::ui::terminal_probe::is_light;
 
 /// The name of the built-in theme
 const BUILT_IN: &str = "default";
@@ -193,16 +196,104 @@ impl Theme {
     }
 }
 
-// Log lines are styled where they are parsed, which has no access to `UiStyles`
-static LOG_COLORS: OnceLock<LogColors> = OnceLock::new();
+/// What `--theme` or the config's `theme` names: one theme, or one for a light
+/// terminal and one for a dark one
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ThemeChoice {
+    Pair {
+        light: String,
+        dark: String,
+    },
+    /// A theme name or path, or `light:<name>,dark:<name>`
+    Name(String),
+}
 
-/// Sets the log colors. Call once, before any log line is read
+impl ThemeChoice {
+    /// The names of the light and the dark theme
+    fn names(&self) -> Result<(&str, &str), String> {
+        let value = match self {
+            Self::Pair { light, dark } => return Ok((light, dark)),
+            Self::Name(value) => value,
+        };
+        if !value.starts_with("light:") && !value.starts_with("dark:") {
+            return Ok((value, value));
+        }
+        let (mut light, mut dark) = (None, None);
+        for part in value.split(',') {
+            match part.split_once(':') {
+                Some(("light", name)) => light = Some(name),
+                Some(("dark", name)) => dark = Some(name),
+                _ => return Err(format!("invalid theme '{value}'")),
+            }
+        }
+        light
+            .zip(dark)
+            .ok_or_else(|| format!("theme '{value}' needs both light:<name> and dark:<name>"))
+    }
+
+    /// The `--theme` value for a dtop that may start in another directory
+    pub fn to_arg(&self) -> Result<String, String> {
+        let absolute = |name: &str| match std::path::absolute(name) {
+            Ok(path) if Theme::is_path(name) => path.to_string_lossy().into_owned(),
+            _ => name.to_string(),
+        };
+        let (light, dark) = self.names()?;
+        Ok(if light == dark {
+            absolute(light)
+        } else {
+            format!("light:{},dark:{}", absolute(light), absolute(dark))
+        })
+    }
+}
+
+/// The loaded themes. Both are the same unless a pair was named
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Themes {
+    pub light: Theme,
+    pub dark: Theme,
+}
+
+impl Themes {
+    pub fn load(choice: &ThemeChoice) -> Result<Self, String> {
+        let (light, dark) = choice.names()?;
+        Ok(Self {
+            light: Theme::load(light)?,
+            dark: Theme::load(dark)?,
+        })
+    }
+
+    /// Whether the terminal's background picks between two different themes
+    pub fn follows_terminal(&self) -> bool {
+        self.light != self.dark
+    }
+
+    /// The theme for a terminal background. Dark if the terminal didn't say
+    pub fn pick(&self, background: Option<(u8, u8, u8)>) -> Theme {
+        if background.is_some_and(is_light) {
+            self.light
+        } else {
+            self.dark
+        }
+    }
+}
+
+// Log lines are styled where they are parsed, which has no access to `UiStyles`
+static LOG_COLORS: RwLock<Option<LogColors>> = RwLock::new(None);
+
+/// Sets the colors for log lines formatted from now on
 pub fn set_log_colors(colors: LogColors) {
-    let _ = LOG_COLORS.set(colors);
+    if let Ok(mut current) = LOG_COLORS.write() {
+        *current = Some(colors);
+    }
 }
 
 pub fn log_colors() -> LogColors {
-    LOG_COLORS.get().copied().unwrap_or_default()
+    LOG_COLORS
+        .read()
+        .ok()
+        .and_then(|current| *current)
+        .unwrap_or_default()
 }
 
 fn parse_color<E: serde::de::Error>(value: &str) -> Result<Color, E> {
@@ -293,6 +384,31 @@ mod tests {
         assert_eq!(theme.background(terminal), Some((4, 5, 6)));
         theme.base.bg = Some(Color::Blue);
         assert_eq!(theme.background(terminal), None);
+    }
+
+    #[test]
+    fn a_choice_names_one_theme_or_a_pair() {
+        let name = |value: &str| ThemeChoice::Name(value.to_string());
+        assert_eq!(name("mine").names(), Ok(("mine", "mine")));
+        assert_eq!(name("dark:night,light:day").names(), Ok(("day", "night")));
+        assert!(name("light:day").names().is_err());
+        assert!(name("light:day,night").names().is_err());
+
+        let pair: ThemeChoice = serde_norway::from_str("{ light: day, dark: night }").unwrap();
+        assert_eq!(pair.names(), Ok(("day", "night")));
+        assert_eq!(pair.to_arg().unwrap(), "light:day,dark:night");
+        assert_eq!(name("mine").to_arg().unwrap(), "mine");
+    }
+
+    #[test]
+    fn picks_the_theme_for_the_background() {
+        let mut themes = Themes::default();
+        assert!(!themes.follows_terminal());
+        themes.light.accent.header = Color::Blue;
+        assert!(themes.follows_terminal());
+        assert_eq!(themes.pick(Some((255, 255, 255))), themes.light);
+        assert_eq!(themes.pick(Some((22, 24, 26))), themes.dark);
+        assert_eq!(themes.pick(None), themes.dark);
     }
 
     #[test]

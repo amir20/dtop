@@ -200,7 +200,8 @@ Global config options:
 - `app_logos`: Show app logos next to container names where the terminal supports them (default: true)
 - `panes`: Open Shell and Logs in a tmux or Rex pane (default: false). Like `all`, `--panes` can only
   turn it on; not saved by Ctrl-S
-- `theme`: Color theme name or file path (default: built-in colors). `--theme` takes precedence.
+- `theme`: Color theme name or file path (default: built-in colors), or a `light`/`dark` pair
+  (`--theme light:a,dark:b`). `--theme` takes precedence.
   It is the one config setting that applies with `--host`. A missing or invalid theme is an error
 
 ### Themes
@@ -210,9 +211,15 @@ Every key is optional and unknown keys are errors. When you add a color:
 - Add it to `Theme` with today's color as its default. Don't write `Color::*` in rendering code.
 - Add it to the example in the README's Themes section (a test checks it equals the defaults).
 
+With a pair, `ui/appearance.rs` asks for the terminal's background (OSC 11) every 2s and the
+event loop restyles when it changes. The keyboard worker picks the reply out of the key events,
+since crossterm has no parser for it. Don't enable mode 2031 (color scheme notifications):
+crossterm 0.29 can't parse the report and drops all later input (crossterm#1104). Cached colors
+(log lines, app logo artwork) must be refreshed on a switch.
+
 `base` colors are applied by `ui/render.rs::fill_base_colors` after the list or log view is drawn,
 to the cells still on the terminal's colors. Log colors are a process global (`set_log_colors`),
-since lines are styled where they are parsed. App logos keep their brand colors. `--panes`
+since lines are styled where they are parsed. JSON lines keep their message to be colored again. App logos keep their brand colors. `--panes`
 forwards `--theme` to the pane's dtop.
 
 See `config.example.yaml` for a complete example.

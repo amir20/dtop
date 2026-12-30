@@ -36,10 +36,11 @@ use cli::config::Config;
 use cli::connect::{establish_connections, spawn_remaining_connections_handler};
 use core::app_state::AppState;
 use core::system_stats::system_stats_worker;
-use core::theme::{self, Theme};
+use core::theme::{self, ThemeChoice, Themes};
 use core::types::{AppEvent, Column, ColumnConfig, RenderAction, SortDirection, SortState};
 use docker::connection::{DockerHost, container_manager};
 use ui::app_logos;
+use ui::appearance::BackgroundWatch;
 use ui::hyperlinks::HyperlinkMode;
 use ui::icons::{IconMode, IconStyle};
 use ui::input::keyboard_worker;
@@ -69,7 +70,9 @@ struct EventLoopConfig {
     panes: Option<ui::panes::Panes>,
     /// `dtop logs <id>`
     logs_only: Option<String>,
-    theme: Theme,
+    themes: Themes,
+    /// Reply to a background query still on its way
+    awaiting_background: Arc<AtomicBool>,
     pane_theme: Option<String>,
 }
 
@@ -207,7 +210,8 @@ struct Args {
 
     /// Color theme: a name in ~/.config/dtop/themes, or a path to a theme file
     ///
-    /// Also set with `theme: <name>` in the config file. "default" is built in.
+    /// `light:<name>,dark:<name>` follows the terminal between light and dark.
+    /// Also set with `theme` in the config file. "default" is built in.
     #[arg(long, verbatim_doc_comment, value_name = "NAME")]
     theme: Option<String>,
 }
@@ -387,22 +391,17 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Load before connecting, so a bad theme fails at once
-    let theme_name = args.theme.clone().or(merged_config.theme.clone());
-    let theme = theme_name
-        .as_deref()
-        .map(Theme::load)
+    let theme_choice = args
+        .theme
+        .clone()
+        .map(ThemeChoice::Name)
+        .or(merged_config.theme.clone());
+    let themes = theme_choice
+        .as_ref()
+        .map(Themes::load)
         .transpose()?
         .unwrap_or_default();
-    theme::set_log_colors(theme.logs);
-    // A pane may start in another directory, so a file path is made absolute
-    let pane_theme = theme_name.map(|name| {
-        if Theme::is_path(&name)
-            && let Ok(path) = std::path::absolute(&name)
-        {
-            return path.to_string_lossy().into_owned();
-        }
-        name
-    });
+    let pane_theme = theme_choice.as_ref().map(ThemeChoice::to_arg).transpose()?;
 
     // Create event channel
     let (tx, mut rx) = mpsc::channel::<AppEvent>(1000);
@@ -475,14 +474,19 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let icon_style = icon_mode.resolve(reply.name.as_deref());
 
     // Spawn keyboard worker in blocking thread
-    spawn_keyboard_worker(tx.clone(), keyboard_paused.clone());
+    let awaiting_background = Arc::new(AtomicBool::new(false));
+    spawn_keyboard_worker(
+        tx.clone(),
+        keyboard_paused.clone(),
+        Arc::clone(&awaiting_background),
+    );
 
     // Owned here so `cleanup_terminal` can undo what they wrote to the
     // terminal even when the event loop fails
     let app_logos = merged_config.app_logos.unwrap_or(true)
         && app_logos::terminal_supports_logos(reply.name.as_deref());
     // A theme's own background wins over the terminal's
-    let background = theme.background(reply.background);
+    let background = themes.pick(reply.background).background(reply.background);
     let mut logos =
         app_logos::Uploads::new(app_logos, background.is_some_and(terminal_probe::is_light));
     let mut program_status = ProgramStatus::for_terminal();
@@ -498,7 +502,7 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         &mut program_status,
         EventLoopConfig {
             icon_style,
-            background,
+            background: reply.background,
             app_logos,
             hyperlinks,
             show_all,
@@ -513,7 +517,8 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             // Like --all, the flag can only turn panes on
             panes: ui::panes::Panes::detect(args.panes || merged_config.panes.unwrap_or(false)),
             logs_only,
-            theme,
+            themes,
+            awaiting_background,
             pane_theme,
         },
     )
@@ -564,9 +569,13 @@ fn spawn_container_manager(docker_host: DockerHost, tx: mpsc::Sender<AppEvent>) 
 }
 
 /// Spawns the keyboard input worker thread
-fn spawn_keyboard_worker(tx: mpsc::Sender<AppEvent>, paused: Arc<AtomicBool>) {
+fn spawn_keyboard_worker(
+    tx: mpsc::Sender<AppEvent>,
+    paused: Arc<AtomicBool>,
+    awaiting_background: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
-        keyboard_worker(tx, paused);
+        keyboard_worker(tx, paused, awaiting_background);
     });
 }
 
@@ -601,11 +610,19 @@ async fn run_event_loop(
     let mut last_draw = std::time::Instant::now();
 
     // Pre-allocate styles to avoid recreation every frame
-    let styles = UiStyles::with_icon_style(config.icon_style)
+    let themes = config.themes;
+    let mut terminal_background = config.background;
+    let theme = themes.pick(terminal_background);
+    theme::set_log_colors(theme.logs);
+    let mut styles = UiStyles::with_icon_style(config.icon_style)
         .with_hyperlinks(config.hyperlinks)
-        .with_theme(config.theme)
-        .with_background(config.background)
+        .with_theme(theme)
+        .with_background(theme.background(terminal_background))
         .with_app_logos(config.app_logos);
+    let mut background_watch = BackgroundWatch::new(
+        themes.follows_terminal() && terminal_background.is_some(),
+        config.awaiting_background,
+    );
 
     // Which cells the terminal holds as log view hyperlinks
     let mut links = LinkWriter::default();
@@ -625,6 +642,10 @@ async fn run_event_loop(
 
         report_program_status(terminal, program_status, &state)?;
 
+        if let Some(query) = background_watch.due() {
+            write_raw(terminal, query)?;
+        }
+
         // Wait for events with timeout - handles both throttling and waiting
         let action = process_events(rx, &mut state, draw_interval).await;
 
@@ -638,6 +659,24 @@ async fn run_event_loop(
             );
         }
 
+        if let Some(color) = state.terminal_background.take()
+            && terminal_background != Some(color)
+        {
+            terminal_background = Some(color);
+            let theme = themes.pick(terminal_background);
+            let background = theme.background(terminal_background);
+            theme::set_log_colors(theme.logs);
+            styles = styles.with_theme(theme).with_background(background);
+            logos.set_light_background(background.is_some_and(terminal_probe::is_light));
+            if let Some(log_state) = &mut state.log_state {
+                log_state.restyle();
+            }
+            // Redrawn cells lose their hyperlinks, so write them again
+            links.forget();
+            draw(terminal, &mut state, &styles, logos, &mut links)?;
+            last_draw = std::time::Instant::now();
+        }
+
         // Clean up expired connection errors outside of render
         cleanup_expired_errors(&mut state);
 
@@ -645,6 +684,8 @@ async fn run_event_loop(
             RenderAction::StartShell(container_key) => {
                 // Handle shell request - this takes over the terminal
                 if let Some(host) = state.connected_hosts.get(&container_key.host_id) {
+                    background_watch.settle().await;
+
                     // Pause keyboard worker during shell session
                     keyboard_paused.store(true, Ordering::Relaxed);
 
@@ -683,6 +724,7 @@ async fn run_event_loop(
         }
     }
 
+    background_watch.settle().await;
     Ok(())
 }
 
