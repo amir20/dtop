@@ -249,32 +249,84 @@ enum InputEvent {
     Event(Event),
 }
 
-/// Convert a key event to bytes to send to the container
+/// Convert a key event to bytes to send to the container, as xterm encodes it
 fn key_to_bytes(key_event: KeyEvent) -> Option<Vec<u8>> {
     use KeyCode::*;
 
-    Some(match key_event.code {
-        Char(c) if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-            if c == 'd' {
-                return Some(vec![4]);
-            } // Special case common ones
-            if c == 'c' {
-                return Some(vec![3]);
-            }
-            vec![(c as u8) & 0x1f]
+    let modifiers = key_event.modifiers;
+    // xterm's modifier parameter: 1 for none, plus one bit per key
+    let modifier = 1
+        + u8::from(modifiers.contains(KeyModifiers::SHIFT))
+        + 2 * u8::from(modifiers.contains(KeyModifiers::ALT))
+        + 4 * u8::from(modifiers.contains(KeyModifiers::CONTROL));
+    // Arrows, Home, End and F1-F4 end in a letter, the others in a number and `~`
+    let letter = |prefix: &str, end: char| match modifier {
+        1 => format!("\x1b{prefix}{end}").into_bytes(),
+        _ => format!("\x1b[1;{modifier}{end}").into_bytes(),
+    };
+    let tilde = |number: u8| match modifier {
+        1 => format!("\x1b[{number}~").into_bytes(),
+        _ => format!("\x1b[{number};{modifier}~").into_bytes(),
+    };
+
+    let bytes = match key_event.code {
+        // Ctrl+\ ] ^ _ send bytes 0x1c-0x1f, which crossterm reports as Ctrl+4 to Ctrl+7
+        Char(c @ '4'..='7') if modifiers.contains(KeyModifiers::CONTROL) => {
+            vec![c as u8 - b'4' + 0x1c]
         }
+        Char(c) if modifiers.contains(KeyModifiers::CONTROL) => vec![(c as u8) & 0x1f],
         Char(c) => c.to_string().into_bytes(),
         Enter => vec![b'\r'],
         Backspace => vec![0x7f],
         Tab => vec![b'\t'],
-        Esc => vec![0x1b],
-        Up => b"\x1b[A".to_vec(),
-        Down => b"\x1b[B".to_vec(),
-        Right => b"\x1b[C".to_vec(),
-        Left => b"\x1b[D".to_vec(),
-        Home => b"\x1b[H".to_vec(),
-        End => b"\x1b[F".to_vec(),
-        Delete => b"\x1b[3~".to_vec(),
+        BackTab => return Some(b"\x1b[Z".to_vec()),
+        Esc => return Some(vec![0x1b]),
+        Up => return Some(letter("[", 'A')),
+        Down => return Some(letter("[", 'B')),
+        Right => return Some(letter("[", 'C')),
+        Left => return Some(letter("[", 'D')),
+        Home => return Some(letter("[", 'H')),
+        End => return Some(letter("[", 'F')),
+        Insert => return Some(tilde(2)),
+        Delete => return Some(tilde(3)),
+        PageUp => return Some(tilde(5)),
+        PageDown => return Some(tilde(6)),
+        F(n @ 1..=4) => return Some(letter("O", (b'P' + n - 1) as char)),
+        F(n @ 5..=12) => {
+            return Some(tilde([15, 17, 18, 19, 20, 21, 23, 24][usize::from(n) - 5]));
+        }
         _ => return None,
+    };
+
+    // Alt+key is Esc, then the key
+    Some(if modifiers.contains(KeyModifiers::ALT) {
+        [&[0x1b], bytes.as_slice()].concat()
+    } else {
+        bytes
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_reach_the_shell_as_xterm_sends_them() {
+        let sent = |code, modifiers| key_to_bytes(KeyEvent::new(code, modifiers)).unwrap();
+        let (none, alt, ctrl) = (KeyModifiers::NONE, KeyModifiers::ALT, KeyModifiers::CONTROL);
+
+        assert_eq!(sent(KeyCode::Char('é'), none), "é".as_bytes());
+        assert_eq!(sent(KeyCode::Char('c'), ctrl), [3]);
+        assert_eq!(sent(KeyCode::Char('d'), ctrl), [4]);
+        assert_eq!(sent(KeyCode::Char(' '), ctrl), [0]);
+        assert_eq!(sent(KeyCode::Char('7'), ctrl), [0x1f]); // Ctrl+_
+        assert_eq!(sent(KeyCode::Char('b'), alt), b"\x1bb");
+        assert_eq!(sent(KeyCode::Backspace, alt), b"\x1b\x7f");
+        assert_eq!(sent(KeyCode::BackTab, KeyModifiers::SHIFT), b"\x1b[Z");
+        assert_eq!(sent(KeyCode::Left, none), b"\x1b[D");
+        assert_eq!(sent(KeyCode::Left, ctrl), b"\x1b[1;5D");
+        assert_eq!(sent(KeyCode::PageUp, none), b"\x1b[5~");
+        assert_eq!(sent(KeyCode::F(1), none), b"\x1bOP");
+        assert_eq!(sent(KeyCode::F(12), none), b"\x1b[24~");
+    }
 }

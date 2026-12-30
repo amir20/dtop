@@ -434,20 +434,18 @@ impl AppState {
         }
 
         // Check if this is the initial load
-        let is_initial_load = state.total_loaded == 0;
+        let is_initial_load = state.log_entries.is_empty();
 
         tracing::debug!(
-            "Received log batch: {} entries, has_more_history: {}, is_initial_load: {}, total_loaded: {}",
+            "Received log batch: {} entries, has_more_history: {}, is_initial_load: {}",
             log_entries.len(),
             has_more_history,
-            is_initial_load,
-            state.total_loaded
+            is_initial_load
         );
 
         // Extract timestamps before moving log_entries
         let oldest = log_entries.first().map(|e| e.timestamp);
         let newest = log_entries.last().map(|e| e.timestamp);
-        let num_entries = log_entries.len();
 
         let visual_lines_prepended = state.prepend_entries(log_entries, self.last_viewport_width);
 
@@ -456,7 +454,6 @@ impl AppState {
             state.oldest_timestamp = oldest;
         }
         state.has_more_history = has_more_history;
-        state.total_loaded += num_entries;
         state.fetching_older = false;
 
         // Update newest timestamp if this is the first batch (initial load)
@@ -496,15 +493,18 @@ impl AppState {
             return RenderAction::None;
         };
 
-        let Some(newest_ts) = state.newest_timestamp else {
-            tracing::debug!("No newest timestamp, skipping pagination");
+        // How far the oldest page reaches says how dense the history around the
+        // cursor is; everything loaded would make each request larger than the last
+        const PAGE_SIZE: usize = 1000;
+        let Some(page_end) = state.log_entries.iter().take(PAGE_SIZE).next_back() else {
             return RenderAction::None;
         };
+        let page_end = page_end.timestamp;
 
         tracing::debug!(
-            "Requesting older logs before timestamp: {}, total_loaded: {}",
+            "Requesting older logs before timestamp: {}, loaded: {}",
             oldest_ts,
-            state.total_loaded
+            state.log_entries.len()
         );
 
         // Mark as fetching to prevent duplicate requests
@@ -523,9 +523,9 @@ impl AppState {
                     host_clone,
                     container_id,
                     oldest_ts,
-                    newest_ts,
+                    page_end,
                     container_created,
-                    1000,
+                    PAGE_SIZE,
                     tx_clone,
                 )
                 .await;

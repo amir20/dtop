@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use ansi_to_tui::IntoText;
 use bollard::container::LogOutput;
 use bollard::errors::Error as BollardError;
@@ -130,19 +132,17 @@ impl LogEntry {
     /// Parse a Docker log line with RFC3339 timestamp
     /// Format: "2025-10-28T12:34:56.789Z message content"
     pub fn parse(log_line: &str) -> Option<Self> {
-        // Find the first space which separates timestamp from message
-        let space_idx = log_line.find(' ')?;
-        let (timestamp_str, message) = log_line.split_at(space_idx);
-        // Only the separator goes: leading spaces are the app's indentation
-        let message = message[1..].trim_end();
+        let (timestamp, message) = split_timestamp(log_line)?;
+        // Leading spaces are the app's indentation
+        let message = message.trim_end();
 
-        // Parse the timestamp (Docker uses RFC3339 format)
-        let timestamp = DateTime::parse_from_rfc3339(timestamp_str)
-            .ok()?
-            .with_timezone(&Utc);
-
-        // Try to detect and format JSON
-        if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(message) {
+        // Format JSON objects and arrays. A bare `42`, `true` or `{}` has no
+        // fields to lay out and is shown as printed
+        if message.trim_start().starts_with(['{', '['])
+            && let Ok(json_value) = serde_json::from_str::<serde_json::Value>(message)
+            && !matches!(&json_value, serde_json::Value::Object(map) if map.is_empty())
+            && !matches!(&json_value, serde_json::Value::Array(items) if items.is_empty())
+        {
             return Some(LogEntry {
                 timestamp,
                 text: json_formatter::format_json_as_text(&json_value),
@@ -173,6 +173,13 @@ impl LogEntry {
             self.text = json_formatter::format_json_as_text(&value);
         }
     }
+}
+
+/// Splits a line at the space between Docker's RFC3339 timestamp and the message
+fn split_timestamp(log_line: &str) -> Option<(DateTime<Utc>, &str)> {
+    let (timestamp, message) = log_line.split_once(' ')?;
+    let timestamp = DateTime::parse_from_rfc3339(timestamp).ok()?;
+    Some((timestamp.with_timezone(&Utc), message))
 }
 
 fn ansi_text(message: &str) -> Text<'static> {
@@ -212,78 +219,39 @@ fn expand_tabs(line: &mut Line<'static>) {
     }
 }
 
-/// Fetches older logs for pagination using density-based adaptive algorithm
+/// Fetches the page of logs before `before_timestamp`.
 ///
-/// This function calculates log density from the existing batch (time span between
-/// oldest and newest timestamps) to estimate an optimal time window for fetching
-/// the next batch. If the initial window doesn't yield enough logs, it exponentially
-/// expands the window until enough logs are found or max attempts is reached.
+/// Docker can't read backwards, so this asks for a time window: as long as the
+/// oldest loaded page took (`before_timestamp` to `page_end`) plus some slack,
+/// widened until it holds a page or reaches the container's creation.
 pub async fn fetch_older_logs(
     host: DockerHost,
     container_id: String,
     before_timestamp: DateTime<Utc>,
-    newest_timestamp: DateTime<Utc>,
+    page_end: DateTime<Utc>,
     container_created: Option<DateTime<Utc>>,
     batch_size: usize,
     tx: EventSender,
 ) {
-    const EXPANSION_FACTOR: i32 = 2;
+    // Each widening reads the log again, so few steps beat a snug window: from
+    // seconds to years takes about 14
+    const EXPANSION_FACTOR: i32 = 4;
     const DENSITY_BUFFER: f64 = 1.2; // 20% buffer
     const FALLBACK_WINDOW_MINUTES: i64 = 5;
-    const MAX_ATTEMPTS: u32 = 10;
 
     let key = ContainerKey::new(host.host_id.clone(), container_id.clone());
+    let created = container_created.unwrap_or(DateTime::UNIX_EPOCH);
 
-    // Calculate log density from existing batch to estimate optimal time window
-    let time_span = newest_timestamp.signed_duration_since(before_timestamp);
-    let initial_window_duration = if time_span.num_seconds() > 0 {
-        // The existing batch spans this time, so to get another batch_size logs,
-        // we need approximately the same time span, plus a 20% buffer
-        let seconds_needed = (time_span.num_seconds() as f64 * DENSITY_BUFFER) as i64;
-        chrono::Duration::seconds(seconds_needed)
+    let page_seconds = (page_end - before_timestamp).num_seconds();
+    let mut window = if page_seconds > 0 {
+        chrono::Duration::seconds((page_seconds as f64 * DENSITY_BUFFER) as i64)
     } else {
-        // Fallback if we can't calculate density (single log or all same timestamp)
         chrono::Duration::minutes(FALLBACK_WINDOW_MINUTES)
     };
 
-    tracing::debug!(
-        "Log density calculation: time_span={}s, batch_size={}, estimated_window={}s",
-        time_span.num_seconds(),
-        batch_size,
-        initial_window_duration.num_seconds()
-    );
-
-    let mut current_duration = initial_window_duration;
-    let mut attempt = 0;
-
     loop {
-        attempt += 1;
-        if attempt > MAX_ATTEMPTS {
-            tracing::warn!(
-                "Reached max attempts ({}) fetching older logs, no older logs found",
-                MAX_ATTEMPTS
-            );
-            let _ = tx
-                .send(AppEvent::LogBatchPrepend(key, Vec::new(), false))
-                .await;
-            return;
-        }
-        let mut since_timestamp = before_timestamp - current_duration;
-        let mut reached_container_start = false;
-
-        // Check if we've gone past the container creation time
-        // If so, clamp to container creation and mark this as the final fetch
-        if let Some(created) = container_created
-            && since_timestamp < created
-        {
-            tracing::debug!(
-                "Window start ({}) is before container creation ({}), clamping to container start",
-                since_timestamp,
-                created
-            );
-            since_timestamp = created;
-            reached_container_start = true;
-        }
+        let since = (before_timestamp - window).max(created);
+        let reached_start = since == created;
 
         let options = Some(LogsOptions {
             follow: false,
@@ -292,7 +260,7 @@ pub async fn fetch_older_logs(
             timestamps: true,
             // NOTE: Bollard's LogsOptions uses i32 for timestamps, which will overflow in 2038.
             // This is a limitation of the bollard-stubs API. Track upstream for i64 support.
-            since: since_timestamp.timestamp() as i32,
+            since: since.timestamp() as i32,
             // Docker only filters by whole seconds, so ask for the whole boundary
             // second and trim to the exact timestamp below. Stopping a second
             // early skipped every unloaded line that shared the oldest loaded
@@ -302,19 +270,22 @@ pub async fn fetch_older_logs(
         });
 
         let mut log_stream = LogLines::new(host.docker.logs(&container_id, options));
-        let mut batch_logs = Vec::new();
+        // Only the newest page, plus one line to tell that there is more: a
+        // window can hold millions of lines (a burst at startup). Formatted at
+        // the end, so the lines pushed out cost no parsing
+        let mut page = VecDeque::with_capacity(batch_size + 1);
 
-        // Collect logs within the time window
         while let Some(log_result) = log_stream.next().await {
             match log_result {
                 Ok(log_line) => {
                     // Strictly older: a distinct line stamped with exactly the
                     // boundary line's nanosecond would be skipped. Docker's
                     // nanosecond stamps make that vanishingly rare; accepted.
-                    if let Some(log_entry) = LogEntry::parse(&log_line)
-                        && log_entry.timestamp < before_timestamp
-                    {
-                        batch_logs.push(log_entry);
+                    if split_timestamp(&log_line).is_some_and(|(ts, _)| ts < before_timestamp) {
+                        if page.len() > batch_size {
+                            page.pop_front();
+                        }
+                        page.push_back(log_line);
                     }
                 }
                 Err(e) => {
@@ -332,44 +303,25 @@ pub async fn fetch_older_logs(
         }
 
         tracing::debug!(
-            "Attempt {}: Fetched {} logs with {}s window (since {} until {})",
-            attempt + 1,
-            batch_logs.len(),
-            current_duration.num_seconds(),
-            since_timestamp,
-            before_timestamp
+            "Fetched {} older logs (since {since} until {before_timestamp})",
+            page.len()
         );
 
-        // If we reached container start, return all logs we found (don't trim)
-        if reached_container_start {
-            // Still one page at most: the window reaching the container's
-            // start can hold far more than a page (a burst at startup), and
-            // whatever doesn't fit is more history, not the end of it
-            let has_more = batch_logs.len() > batch_size;
-            if has_more {
-                batch_logs.drain(..batch_logs.len() - batch_size);
-            }
-            tracing::debug!(
-                "Reached container start, returning {} logs (more: {has_more})",
-                batch_logs.len()
-            );
+        if page.len() >= batch_size || reached_start {
+            // Reaching the start isn't the end of the history while a page can't hold it
+            let has_more = page.len() > batch_size || !reached_start;
+            let logs = page
+                .iter()
+                .skip(page.len().saturating_sub(batch_size))
+                .filter_map(|line| LogEntry::parse(line))
+                .collect();
             let _ = tx
-                .send(AppEvent::LogBatchPrepend(key, batch_logs, has_more))
+                .send(AppEvent::LogBatchPrepend(key, logs, has_more))
                 .await;
             return;
         }
 
-        // Check if we have enough logs
-        if batch_logs.len() >= batch_size {
-            // Success: take the last batch_size logs (most recent)
-            let start_idx = batch_logs.len() - batch_size;
-            let logs = batch_logs.split_off(start_idx);
-            let _ = tx.send(AppEvent::LogBatchPrepend(key, logs, true)).await;
-            return;
-        }
-
-        // Keep expanding the window for next attempt
-        current_duration = current_duration * EXPANSION_FACTOR;
+        window = window * EXPANSION_FACTOR;
     }
 }
 
@@ -475,6 +427,11 @@ pub async fn stream_container_logs(host: DockerHost, container_id: String, tx: E
                     },
                 ) => {
                     tracing::warn!("Log stream for {container_id} refused: {e}");
+                    // Said in the view, which would otherwise stay empty
+                    let line = format!("{} dtop: {e}", Utc::now().to_rfc3339());
+                    if let Some(entry) = LogEntry::parse(&line) {
+                        let _ = tx.send(AppEvent::LogLine(key, entry)).await;
+                    }
                     return;
                 }
                 Err(e) => {
@@ -572,6 +529,22 @@ mod tests {
         assert_eq!(
             plain(&entry.text.lines[0]),
             "a       INFO    shutting down   {\"server\": \"http\"}"
+        );
+    }
+
+    /// Only objects and arrays have fields to lay out; nothing in them is lost
+    #[test]
+    fn test_json_values_are_not_mangled() {
+        let shown = |message: &str| {
+            let entry = LogEntry::parse(&format!("2025-10-28T12:34:56.789Z {message}")).unwrap();
+            plain(&entry.text.lines[0]).trim_end().to_string()
+        };
+        for as_printed in ["42", "true", "\"x\"", "12345678901234567890123", "{}", "[]"] {
+            assert_eq!(shown(as_printed), as_printed);
+        }
+        assert_eq!(
+            shown(r#"{"msg":"a\nb\tc","tags":[],"args":{}}"#),
+            r"msg=a\nb\tc    tags=[]   args={}"
         );
     }
 
@@ -779,155 +752,5 @@ mod tests {
             text_str.contains("address.zip=97201"),
             "Should contain flattened nested zip field with dot notation. Got: '{text_str}'"
         );
-    }
-
-    // Density calculation tests for pagination algorithm
-    mod density_calculation_tests {
-        use super::*;
-        use chrono::Duration;
-
-        #[test]
-        fn test_density_calculation_normal_case() {
-            // 1000 logs over 10 minutes should suggest ~12 minute window (10 * 1.2)
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-28T12:10:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 600); // 10 minutes
-
-            let estimated_window = (time_span.num_seconds() as f64 * 1.2) as i64;
-            assert_eq!(estimated_window, 720); // 12 minutes (600 * 1.2)
-        }
-
-        #[test]
-        fn test_density_calculation_high_frequency() {
-            // 1000 logs over 1 minute should suggest ~1.2 minute window
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-28T12:01:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 60); // 1 minute
-
-            let estimated_window = (time_span.num_seconds() as f64 * 1.2) as i64;
-            assert_eq!(estimated_window, 72); // 1.2 minutes (60 * 1.2)
-        }
-
-        #[test]
-        fn test_density_calculation_low_frequency() {
-            // 1000 logs over 100 minutes should suggest ~120 minute window
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-28T13:40:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 6000); // 100 minutes
-
-            let estimated_window = (time_span.num_seconds() as f64 * 1.2) as i64;
-            assert_eq!(estimated_window, 7200); // 120 minutes (6000 * 1.2)
-        }
-
-        #[test]
-        fn test_density_calculation_zero_duration() {
-            // All logs have same timestamp - should use fallback
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = oldest; // Same timestamp
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 0);
-
-            // When time_span is 0, we should fallback to 5 minutes
-            const FALLBACK_WINDOW_MINUTES: i64 = 5;
-            let window = if time_span.num_seconds() > 0 {
-                Duration::seconds((time_span.num_seconds() as f64 * 1.2) as i64)
-            } else {
-                Duration::minutes(FALLBACK_WINDOW_MINUTES)
-            };
-
-            assert_eq!(window.num_seconds(), 300); // 5 minutes
-        }
-
-        #[test]
-        fn test_density_calculation_negative_duration() {
-            // Timestamps in wrong order - should use fallback
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:10:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert!(time_span.num_seconds() < 0);
-
-            // Should fallback to 5 minutes
-            const FALLBACK_WINDOW_MINUTES: i64 = 5;
-            let window = if time_span.num_seconds() > 0 {
-                Duration::seconds((time_span.num_seconds() as f64 * 1.2) as i64)
-            } else {
-                Duration::minutes(FALLBACK_WINDOW_MINUTES)
-            };
-
-            assert_eq!(window.num_seconds(), 300); // 5 minutes
-        }
-
-        #[test]
-        fn test_exponential_expansion() {
-            // Test that expansion factor doubles the window
-            let initial_duration = Duration::minutes(5);
-            const EXPANSION_FACTOR: i32 = 2;
-
-            let expanded = initial_duration * EXPANSION_FACTOR;
-            assert_eq!(expanded.num_seconds(), 600); // 10 minutes
-
-            let expanded_again = expanded * EXPANSION_FACTOR;
-            assert_eq!(expanded_again.num_seconds(), 1200); // 20 minutes
-        }
-
-        #[test]
-        fn test_very_dense_logs() {
-            // 1000 logs over 10 seconds (very chatty container)
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-28T12:00:10Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 10);
-
-            let estimated_window = (time_span.num_seconds() as f64 * 1.2) as i64;
-            assert_eq!(estimated_window, 12); // 12 seconds
-        }
-
-        #[test]
-        fn test_very_sparse_logs() {
-            // 1000 logs over 1 day (very quiet container)
-            let oldest = DateTime::parse_from_rfc3339("2025-10-28T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-            let newest = DateTime::parse_from_rfc3339("2025-10-29T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let time_span = newest.signed_duration_since(oldest);
-            assert_eq!(time_span.num_seconds(), 86400); // 24 hours
-
-            let estimated_window = (time_span.num_seconds() as f64 * 1.2) as i64;
-            assert_eq!(estimated_window, 103680); // 28.8 hours
-        }
     }
 }

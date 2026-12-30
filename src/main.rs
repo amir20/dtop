@@ -172,8 +172,8 @@ struct Args {
     ///   id, name, label, status, ancestor, before, since,
     ///   volume, network, publish, expose, health, exited
     ///
-    /// Note: Some filters only work with container listing, not events.
-    /// Warnings will be shown if a filter is incompatible with events.
+    /// Note: status, health and exited apply when the list is loaded; a
+    /// container that changes later stays listed.
     #[arg(short = 'f', long = "filter", verbatim_doc_comment)]
     filter: Vec<String>,
 
@@ -403,7 +403,7 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Create event channel
-    let (tx, mut rx) = mpsc::channel::<AppEvent>(1000);
+    let (tx, mut rx) = mpsc::channel::<AppEvent>(EVENT_CHANNEL_CAPACITY);
 
     // Establish connections to all configured hosts
     let connection_result = establish_connections(&merged_config, tx.clone()).await?;
@@ -688,8 +688,11 @@ async fn run_event_loop(
                     keyboard_paused.store(true, Ordering::Relaxed);
 
                     // Run shell session - this blocks until shell exits
-                    if let Err(e) = host.run_shell_session(&container_key.container_id).await {
+                    let result = host.run_shell_session(&container_key.container_id).await;
+                    if let Err(e) = result {
                         tracing::error!("Shell session error: {}", e);
+                        // The runtime's own message went to the screen the TUI covers
+                        state.show_notification_for(&e.to_string(), Duration::from_secs(6), true);
                     }
 
                     // Resume keyboard worker
@@ -783,6 +786,9 @@ fn write_raw(
     backend.flush()
 }
 
+/// Events the channel holds, and the most handled between two draws
+const EVENT_CHANNEL_CAPACITY: usize = 1000;
+
 /// Processes all pending events from the event channel
 /// Waits with timeout for at least one event, then drains all pending events
 /// Returns the action to take after processing events
@@ -810,8 +816,13 @@ async fn process_events(
         return result;
     }
 
-    // Drain any additional pending events without blocking
-    while let Ok(event) = rx.try_recv() {
+    // Drain pending events without blocking. Bounded, so a log that arrives as
+    // fast as it is handled can't hold off drawing, and so a quit is acted on
+    for _ in 0..EVENT_CHANNEL_CAPACITY {
+        if state.should_quit {
+            break;
+        }
+        let Ok(event) = rx.try_recv() else { break };
         let action = state.handle_event(event);
 
         // StartShell takes priority

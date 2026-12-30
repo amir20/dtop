@@ -10,11 +10,6 @@ use std::time::Duration;
 /// Minimum time between sorts to avoid re-sorting on every frame
 const SORT_THROTTLE_DURATION: Duration = Duration::from_secs(3);
 
-/// Ranks a container by how much attention it needs, for the Status sort.
-/// Lower is worse, so the default (ascending) direction lists problems first.
-///
-/// Health only counts while the container runs: an exited container keeps its
-/// last health status, which no longer says anything about it.
 /// The Uptime column's sort key: when a running container last started.
 /// Stopped containers have no uptime and sort as `None`, like an unknown start.
 fn uptime_since(container: &Container) -> Option<DateTime<Utc>> {
@@ -37,6 +32,11 @@ fn cmp_live_stats(
     }
 }
 
+/// Ranks a container by how much attention it needs, for the Status sort.
+/// Lower is worse, so the default (ascending) direction lists problems first.
+///
+/// Health only counts while the container runs: an exited container keeps its
+/// last health status, which no longer says anything about it.
 fn status_severity(container: &Container) -> u8 {
     match container.state {
         ContainerState::Running => match container.health {

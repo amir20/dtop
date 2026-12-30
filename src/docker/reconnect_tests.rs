@@ -534,3 +534,32 @@ async fn unmonitored_container_that_dies_is_shown_exited() {
 
     manager.abort();
 }
+
+/// The events stream isn't filtered by name, so a container that starts is
+/// checked against the filters before it is shown.
+#[tokio::test]
+async fn started_container_outside_the_filters_is_not_shown() {
+    const MATCHING: &str =
+        r#"[{"Id":"aaaaaaaaaaaa1111","Names":["/web"],"State":"exited","Created":1700000000}]"#;
+    const EVENTS: &str = concat!(
+        r#"{"Type":"container","Action":"start","Actor":{"ID":"cccccccccccc3333"}}"#,
+        "\n",
+        r#"{"Type":"container","Action":"start","Actor":{"ID":"aaaaaaaaaaaa1111"}}"#,
+        "\n",
+    );
+
+    let path = socket_path("filtered-start");
+    let _daemon = FakeDocker::start_with_events(&path, MATCHING, EVENTS);
+    let mut host = docker_host(&path);
+    host.filters = HashMap::from([("name".to_string(), vec!["eb".to_string()])]);
+    let (tx, mut rx) = mpsc::channel::<AppEvent>(100);
+    let manager = tokio::spawn(container_manager(host, tx));
+
+    let created = wait_for(&mut rx, "the started container", |event| match event {
+        AppEvent::ContainerCreated(container) => Some(container.id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(created, "aaaaaaaaaaaa");
+    manager.abort();
+}

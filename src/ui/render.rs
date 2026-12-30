@@ -329,10 +329,15 @@ fn render_status_notifications(f: &mut Frame, state: &AppState, styles: &UiStyle
     // Stack notifications vertically from the top
     let mut y_offset = 0;
 
-    // Hosts whose connection dropped and that are being retried in the background.
+    // Hosts that dropped or never answered, and are being retried in the background.
     // Shown persistently (unlike errors, which expire) until the host comes back.
     for host_id in &state.disconnected_hosts {
-        let text = format!("⟳ {host_id}: connection lost, reconnecting…");
+        let status = if state.connected_hosts.contains_key(host_id) {
+            "connection lost, reconnecting…"
+        } else {
+            "unreachable, retrying…"
+        };
+        let text = format!("⟳ {host_id}: {status}");
         let width = (text.chars().count() + 4).min(80) as u16;
         let height = 3;
 

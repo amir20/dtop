@@ -13,6 +13,12 @@ use crate::docker::connection::{
 };
 use crate::docker::remote_stats::spawn_for_host;
 
+/// Backoff between attempts on a host that didn't answer at startup. Slower than
+/// for a dropped host: this one may be off for days, and every SSH attempt is a
+/// new login on the server.
+const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+
 /// Result of establishing connections to Docker hosts
 pub struct ConnectionResult {
     /// The first successfully connected host
@@ -23,7 +29,8 @@ pub struct ConnectionResult {
 
 /// Establishes connections to all configured Docker hosts in parallel.
 /// Returns as soon as the first host connects successfully.
-/// Remaining connections continue in the background.
+/// Remaining connections continue in the background, and hosts that didn't answer
+/// are retried there. Fails when no host answers its first attempt.
 pub async fn establish_connections(
     config: &Config,
     event_tx: mpsc::Sender<AppEvent>,
@@ -34,6 +41,9 @@ pub async fn establish_connections(
     // Create a channel for receiving successful connections
     let (conn_tx, mut conn_rx) = mpsc::channel::<DockerHost>(total_hosts);
 
+    // Hosts that connect after the first, right away or on a retry
+    let (remaining_tx, remaining_rx) = mpsc::channel::<DockerHost>(total_hosts);
+
     // Spawn all connection attempts in parallel
     let connection_handles: Vec<_> = config
         .hosts
@@ -41,6 +51,7 @@ pub async fn establish_connections(
         .map(|host_config| {
             let host_config = host_config.clone();
             let conn_tx = conn_tx.clone();
+            let remaining_tx = remaining_tx.clone();
             let error_tx = event_tx.clone();
 
             tokio::spawn(async move {
@@ -62,6 +73,13 @@ pub async fn establish_connections(
 
                         if total_hosts == 1 {
                             eprintln!("Failed to connect to Docker host: {e:?}");
+                        }
+
+                        // With no attempt left to wait for, startup fails
+                        // instead of waiting for a retry
+                        drop(conn_tx);
+                        if is_worth_retrying(&e) {
+                            retry_host(&host_config, &error_tx, &remaining_tx).await;
                         }
                     }
                 }
@@ -93,9 +111,6 @@ pub async fn establish_connections(
         }
     };
 
-    // Create a new channel to forward remaining connections
-    let (remaining_tx, remaining_rx) = mpsc::channel::<DockerHost>(total_hosts);
-
     // Spawn task to collect remaining connections and forward them
     tokio::spawn(async move {
         use tracing::debug;
@@ -119,6 +134,59 @@ pub async fn establish_connections(
         first_host,
         remaining_rx,
     })
+}
+
+/// Whether a failed connection may work later. A rejected login or a bad filter
+/// won't, and repeated failed logins can get this machine banned by the server.
+fn is_worth_retrying(error: &str) -> bool {
+    ![
+        "Failed to parse filters",
+        // With the parenthesis: macOS also says "Permission denied" for an
+        // unreachable network
+        "Permission denied (",
+        "Too many authentication failures",
+        "Host key verification failed",
+    ]
+    .iter()
+    .any(|permanent| error.contains(permanent))
+}
+
+/// Keeps trying a host that didn't answer at startup, until it connects, fails
+/// for good, or the UI is gone.
+async fn retry_host(
+    host_config: &HostConfig,
+    event_tx: &mpsc::Sender<AppEvent>,
+    remaining_tx: &mpsc::Sender<DockerHost>,
+) {
+    let host_id = host_display_id(host_config);
+    // Shows the host as being retried until its `HostConnected`
+    let _ = event_tx
+        .send(AppEvent::HostDisconnected(host_id.clone()))
+        .await;
+
+    let mut delay = INITIAL_RETRY_DELAY;
+    loop {
+        tokio::time::sleep(delay).await;
+        if event_tx.is_closed() {
+            return;
+        }
+        match connect_and_verify_host(host_config).await {
+            Ok(docker_host) => {
+                let _ = remaining_tx.send(docker_host).await;
+                return;
+            }
+            Err(e) if is_worth_retrying(&e) => tracing::debug!("{e}"),
+            Err(e) => {
+                tracing::error!("{e}");
+                let _ = event_tx
+                    .send(AppEvent::HostReconnected(host_id.clone()))
+                    .await;
+                let _ = event_tx.send(AppEvent::ConnectionError(host_id, e)).await;
+                return;
+            }
+        }
+        delay = (delay * 2).min(MAX_RETRY_DELAY);
+    }
 }
 
 /// Spawns background task to handle remaining host connections
@@ -201,9 +269,19 @@ pub async fn connect_and_verify_host(host_config: &HostConfig) -> Result<DockerH
             {
                 debug!("  Level {}: {}", level + 1, err);
             }
-            Err(format!(
-                "Docker daemon connection failed for host '{host_spec}': {e}"
-            ))
+            // The outer error only says that connecting failed; the innermost says why
+            let mut message =
+                format!("Docker daemon connection failed for host '{host_spec}': {e}");
+            if let Some(cause) = std::iter::successors(std::error::Error::source(&e), |e| {
+                std::error::Error::source(*e)
+            })
+            .last()
+            .map(ToString::to_string)
+            .filter(|cause| !message.contains(cause.as_str()))
+            {
+                message = format!("{message}: {cause}");
+            }
+            Err(message)
         }
         Err(_) => Err(format!(
             "Docker daemon connection timeout for host '{host_spec}' (>10s)"
@@ -258,37 +336,92 @@ pub fn create_host_id(host_spec: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A daemon that speaks API 1.44 at most
+    async fn serve_old_daemon(listener: tokio::net::TcpListener) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            let (status, body) = match request.split_whitespace().nth(1).unwrap() {
+                "/version" => ("200 OK", r#"{"ApiVersion":"1.44"}"#),
+                "/v1.44/_ping" => ("200 OK", "OK"),
+                _ => (
+                    "400 Bad Request",
+                    r#"{"message":"client version is too new"}"#,
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    }
+
+    /// A host that is down at startup joins once it answers
+    #[tokio::test]
+    async fn host_down_at_startup_connects_later() {
+        let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let down = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (up_addr, down_addr) = (up.local_addr().unwrap(), down.local_addr().unwrap());
+        drop(down);
+        tokio::spawn(serve_old_daemon(up));
+
+        let host = |addr, name: &str| HostConfig {
+            host: format!("tcp://{addr}"),
+            name: Some(name.to_string()),
+            dozzle: None,
+            filter: None,
+        };
+        let config = Config {
+            hosts: vec![host(up_addr, "up"), host(down_addr, "down")],
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::channel(100);
+        let mut result = establish_connections(&config, tx).await.unwrap();
+        assert_eq!(result.first_host.host_id, "up");
+
+        let wait = Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout(wait, rx.recv()).await.unwrap() {
+                Some(AppEvent::HostDisconnected(id)) => break assert_eq!(id, "down"),
+                Some(_) => {}
+                None => panic!("the host was given up on"),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind(down_addr).await.unwrap();
+        tokio::spawn(serve_old_daemon(listener));
+        let late = tokio::time::timeout(wait, result.remaining_rx.recv()).await;
+        assert_eq!(late.unwrap().unwrap().host_id, "down");
+    }
+
+    #[test]
+    fn rejected_logins_are_not_retried() {
+        assert!(is_worth_retrying("connection failed: Connection refused"));
+        assert!(is_worth_retrying(
+            "connect to host nas port 22: Permission denied"
+        ));
+        for rejected in [
+            "me@nas: Permission denied (publickey).",
+            "Received disconnect from 10.0.0.2 port 22:2: Too many authentication failures",
+        ] {
+            assert!(!is_worth_retrying(rejected), "{rejected}");
+        }
+    }
+
     /// A daemon older than bollard's default API version answers 400 to any
     /// request with a newer `/vX.Y` prefix, so the client must negotiate down.
     #[tokio::test]
     async fn connects_to_a_daemon_older_than_bollard() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let daemon = tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    request.push(stream.read_u8().await.unwrap());
-                }
-                let request = String::from_utf8(request).unwrap();
-                let (status, body) = match request.split_whitespace().nth(1).unwrap() {
-                    "/version" => ("200 OK", r#"{"ApiVersion":"1.44"}"#),
-                    "/v1.44/_ping" => ("200 OK", "OK"),
-                    _ => (
-                        "400 Bad Request",
-                        r#"{"message":"client version is too new"}"#,
-                    ),
-                };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
+        let daemon = tokio::spawn(serve_old_daemon(listener));
 
         let host = connect_and_verify_host(&HostConfig {
             host: format!("tcp://{addr}"),

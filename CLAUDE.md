@@ -314,10 +314,8 @@ Available filters (container listing):
 - Multiple values for same filter = OR logic: `--filter status=running --filter status=paused`
 - Different filter types = AND logic: `--filter status=running --filter name=nginx`
 
-**Events API Compatibility:**
-Some filters only work with container listing, not the events stream. The application will log warnings for incompatible filters (e.g., `status`, `ancestor`, `health`) that won't apply to real-time event monitoring. Compatible filters for both listing and events include: `label`, `network`, `volume`.
-
-Filters `id` and `name` are automatically mapped to the `container` filter for events API compatibility.
+**Filters and events:**
+The events API matches differently from the list API (`container` is a prefix match where `name` is a partial one, and `network`/`volume` match no container events), so only `label` is passed to it. A container that starts is checked against the filters with a list request (`DockerHost::matches_filters`) before it is shown; events for containers that aren't listed are ignored by `AppState`. `status`, `health` and `exited` describe a moment, so they apply only when the list is loaded.
 
 ## Architecture
 
@@ -407,6 +405,9 @@ src/
      container list is re-fetched, which re-synchronizes state for that host.
      A list the daemon rejects with a 4xx (a bad `--filter`) is reported as a
      connection error and the host is not retried, since it would fail the same way.
+   - A host that doesn't answer at startup is retried by `cli/connect.rs::retry_host` (2s → 60s)
+     behind the same banner, unless it rejected the login (repeats could get the machine banned).
+     dtop still exits when no host answers its first attempt
 
 4. **Stats Streaming** (`docker/stats.rs::stream_container_stats`)
    - One async task per container that streams real-time stats
@@ -498,7 +499,7 @@ Container-related events use structured types to identify containers across host
 - `ActionError(ContainerKey, ContainerAction, String)` - Container action failed
 - `EnterSearchMode` - User pressed '/' to enter search mode
 - `SearchKeyEvent(KeyEvent)` - Key event for search input (passed to tui-input)
-- `HostDisconnected(HostId)` - Lost the connection to a previously connected host; it is being retried in the background
+- `HostDisconnected(HostId)` - Lost the connection to a host, or it didn't answer at startup; it is being retried in the background
 - `HostReconnected(HostId)` - A disconnected host is reachable again
 - `HostInfo(HostId, HostInfo)` - CPU count and total memory from `docker info`, sent on every (re)connect
 - `SystemStats(SystemStats)` - A sample of the local machine's CPU/memory/swap/network/load/uptime (every 2s)
@@ -920,6 +921,8 @@ The UI (`ui/render.rs`) uses pre-allocated styles to avoid per-frame allocations
        (and the hyperlink overlay) stay correct. Hidden on terminals too short to fit
        it plus 8 list rows.
    - Dynamically shows/hides "Host" column (only shown when multiple hosts are connected)
+   - Hides ID, then Restarts, when the columns don't fit the terminal (`drop_columns_that_do_not_fit`),
+     so names stay readable at 80 columns. The saved column choice isn't changed
    - Displays: ID, Name, Host (conditional), CPU%, Memory%, PIDs, Net TX, Net RX, Disk R, Disk W, Uptime, Created, Status
    - Uptime is the time since the container last started (blank for stopped containers); Created
      is the time since it was created, hidden by default. The list API carries no start time, so

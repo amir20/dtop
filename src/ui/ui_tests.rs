@@ -2365,6 +2365,7 @@ mod tests {
         state.containers.insert(key.clone(), container);
         state.sorted_container_keys.push(key);
 
+        connect_test_host(&mut state, "user@server1", false);
         state.handle_event(AppEvent::HostDisconnected("user@server1".to_string()));
 
         let backend = TestBackend::new(140, 25);

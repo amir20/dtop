@@ -57,7 +57,8 @@ impl FromStr for HealthStatus {
             Ok(HealthStatus::Healthy)
         } else if s_lower.contains("unhealthy") {
             Ok(HealthStatus::Unhealthy)
-        } else if s_lower.contains("starting") {
+        } else if s_lower.contains("starting") && !s_lower.contains("restarting") {
+            // "Restarting (1) 5 seconds ago" is a state, not a health status
             Ok(HealthStatus::Starting)
         } else {
             Err(()) // Return error for unknown/no health status
@@ -469,9 +470,6 @@ pub struct LogState {
     /// Whether there are more logs to fetch before oldest_timestamp
     pub has_more_history: bool,
 
-    /// Total number of logs loaded so far
-    pub total_loaded: usize,
-
     /// Timestamp when the container was created (for progress bar calculation)
     pub container_created_at: Option<DateTime<Utc>>,
 
@@ -518,7 +516,6 @@ impl LogState {
             oldest_timestamp: None,
             newest_timestamp: None,
             has_more_history: false,
-            total_loaded: 0,
             container_created_at,
             fetching_older: false,
             show_timestamps: true,
