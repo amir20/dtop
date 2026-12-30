@@ -94,14 +94,19 @@ impl UiStyles {
         self
     }
 
-    /// A popup's text and background
+    /// A popup's background. Its text keeps the terminal's color, except on a
+    /// light terminal, where that is dark and can't be read on black
     pub fn popup(&self) -> Style {
-        self.popup_text().bg(self.theme.popup.bg)
+        let style = Style::default().bg(self.theme.popup.bg);
+        if self.theme.popup.fg.is_none() && !self.light_background {
+            return style;
+        }
+        style.patch(self.popup_text())
     }
 
     /// Text of a popup menu
     pub fn popup_text(&self) -> Style {
-        Style::default().fg(self.theme.popup.fg)
+        Style::default().fg(self.theme.popup.fg.unwrap_or(Color::White))
     }
 
     /// Hints and footers in popups

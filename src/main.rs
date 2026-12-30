@@ -36,7 +36,7 @@ use cli::config::Config;
 use cli::connect::{establish_connections, spawn_remaining_connections_handler};
 use core::app_state::AppState;
 use core::system_stats::system_stats_worker;
-use core::theme::{self, ThemeChoice, Themes};
+use core::theme::{self, ThemeSetup, Themes};
 use core::types::{AppEvent, Column, ColumnConfig, RenderAction, SortDirection, SortState};
 use docker::connection::{DockerHost, container_manager};
 use ui::app_logos;
@@ -74,6 +74,8 @@ struct EventLoopConfig {
     /// Reply to a background query still on its way
     awaiting_background: Arc<AtomicBool>,
     pane_theme: Option<String>,
+    /// Shown once at startup
+    theme_warning: Option<String>,
 }
 
 /// Returns custom styles for CLI help output
@@ -391,17 +393,14 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Load before connecting, so a bad theme fails at once
-    let theme_choice = args
-        .theme
-        .clone()
-        .map(ThemeChoice::Name)
-        .or(merged_config.theme.clone());
-    let themes = theme_choice
-        .as_ref()
-        .map(Themes::load)
-        .transpose()?
-        .unwrap_or_default();
-    let pane_theme = theme_choice.as_ref().map(ThemeChoice::to_arg).transpose()?;
+    let ThemeSetup {
+        themes,
+        pane_arg: pane_theme,
+        warning: theme_warning,
+    } = ThemeSetup::load(args.theme.clone(), merged_config.theme.as_ref())?;
+    if let Some(warning) = &theme_warning {
+        warn!("{warning}");
+    }
 
     // Create event channel
     let (tx, mut rx) = mpsc::channel::<AppEvent>(1000);
@@ -520,6 +519,7 @@ async fn run_async(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             themes,
             awaiting_background,
             pane_theme,
+            theme_warning,
         },
     )
     .await;
@@ -606,6 +606,9 @@ async fn run_event_loop(
     state.panes = config.panes;
     state.logs_only = config.logs_only;
     state.pane_theme = config.pane_theme;
+    if let Some(warning) = &config.theme_warning {
+        state.show_notification_for(warning, Duration::from_secs(10), true);
+    }
     let draw_interval = Duration::from_millis(500); // Refresh UI every 500ms
     let mut last_draw = std::time::Instant::now();
 

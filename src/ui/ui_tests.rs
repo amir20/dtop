@@ -600,10 +600,11 @@ mod tests {
         assert_eq!(buffer[(0, 0)].bg, Color::Rgb(2, 2, 2));
     }
 
-    /// Text in the details popup must not take the terminal's text color, which
-    /// is dark on a light theme and can't be read on the popup's black
+    /// Details keep the terminal's text color on a dark terminal. On a light one
+    /// that color is dark and can't be read on the popup's black
     #[test]
-    fn test_details_popup_text_has_its_own_color() {
+    fn test_details_popup_text_color() {
+        use crate::core::theme::Theme;
         use ratatui::style::Color;
 
         let mut state = create_test_app_state();
@@ -616,12 +617,20 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        let buffer = render_list(&mut state, &UiStyles::default(), 100, 30);
 
-        for text in ["Image", "nginx:alpine"] {
-            let cell = &buffer[find_text_position(&buffer, text).unwrap()];
-            assert_ne!(cell.fg, Color::Reset, "{text}");
-            assert_eq!(cell.bg, Color::Black, "{text}");
+        let mut themed = Theme::default();
+        themed.popup.fg = Some(Color::Red);
+        for (styles, expected) in [
+            (UiStyles::default(), Color::Reset),
+            (
+                UiStyles::default().with_background(Some((255, 255, 255))),
+                Color::White,
+            ),
+            (UiStyles::default().with_theme(themed), Color::Red),
+        ] {
+            let buffer = render_list(&mut state, &styles, 100, 30);
+            let cell = &buffer[find_text_position(&buffer, "nginx:alpine").unwrap()];
+            assert_eq!(cell.fg, expected);
         }
     }
 

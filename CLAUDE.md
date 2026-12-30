@@ -202,7 +202,8 @@ Global config options:
   turn it on; not saved by Ctrl-S
 - `theme`: Color theme name or file path (default: built-in colors), or a `light`/`dark` pair
   (`--theme light:a,dark:b`). `--theme` takes precedence.
-  It is the one config setting that applies with `--host`. A missing or invalid theme is an error
+  It is the one config setting that applies with `--host`. A bad `--theme` is an error. A bad
+  `theme` in a config only shows a warning toast, since `./config.yaml` may be another tool's
 
 ### Themes
 

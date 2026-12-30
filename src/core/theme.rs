@@ -104,13 +104,34 @@ colors!(
     }
 );
 
-colors!(PopupColors {
-    bg: Color::Black,
-    fg: Color::White,
-    muted: Color::Gray,
-    selected_bg: Color::DarkGray,
-    selected_fg: Color::White,
-});
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PopupColors {
+    #[serde(deserialize_with = "color")]
+    pub bg: Color,
+    /// `auto` is white, but details keep the terminal's text color on a dark
+    /// terminal
+    #[serde(deserialize_with = "auto_color")]
+    pub fg: Option<Color>,
+    #[serde(deserialize_with = "color")]
+    pub muted: Color,
+    #[serde(deserialize_with = "color")]
+    pub selected_bg: Color,
+    #[serde(deserialize_with = "color")]
+    pub selected_fg: Color,
+}
+
+impl Default for PopupColors {
+    fn default() -> Self {
+        Self {
+            bg: Color::Black,
+            fg: None,
+            muted: Color::Gray,
+            selected_bg: Color::DarkGray,
+            selected_fg: Color::White,
+        }
+    }
+}
 
 /// A text and background color, each left alone when `auto`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -207,6 +228,9 @@ pub enum ThemeChoice {
     },
     /// A theme name or path, or `light:<name>,dark:<name>`
     Name(String),
+    /// Anything else, kept so that a config with another tool's `theme` key
+    /// still loads
+    Other(serde_norway::Value),
 }
 
 impl ThemeChoice {
@@ -215,6 +239,9 @@ impl ThemeChoice {
         let value = match self {
             Self::Pair { light, dark } => return Ok((light, dark)),
             Self::Name(value) => value,
+            Self::Other(_) => {
+                return Err("`theme` must be a name, or a `light` and `dark` pair".to_string());
+            }
         };
         if !value.starts_with("light:") && !value.starts_with("dark:") {
             return Ok((value, value));
@@ -274,6 +301,44 @@ impl Themes {
             self.light
         } else {
             self.dark
+        }
+    }
+}
+
+/// The themes to use, from `--theme` or the config
+#[derive(Debug, Default)]
+pub struct ThemeSetup {
+    pub themes: Themes,
+    /// `--theme` for the dtop that runs in a pane
+    pub pane_arg: Option<String>,
+    /// Why the config's theme is not in use
+    pub warning: Option<String>,
+}
+
+impl ThemeSetup {
+    /// A bad `--theme` is an error. A bad theme in the config only warns, since
+    /// dtop reads `./config.yaml`, which may be another tool's
+    pub fn load(flag: Option<String>, config: Option<&ThemeChoice>) -> Result<Self, String> {
+        let load = |choice: &ThemeChoice| {
+            Ok::<_, String>(Self {
+                themes: Themes::load(choice)?,
+                pane_arg: Some(choice.to_arg()?),
+                warning: None,
+            })
+        };
+        match (flag, config) {
+            (Some(value), _) => load(&ThemeChoice::Name(value)),
+            (None, Some(choice)) => Ok(load(choice).unwrap_or_else(|mut error| {
+                // The warning is one line, so keep paths short
+                if let Some(home) = dirs::home_dir().as_deref().and_then(Path::to_str) {
+                    error = error.replace(home, "~");
+                }
+                Self {
+                    warning: Some(format!("Theme ignored: {error}")),
+                    ..Self::default()
+                }
+            })),
+            (None, None) => Ok(Self::default()),
         }
     }
 }
@@ -409,6 +474,31 @@ mod tests {
         assert_eq!(themes.pick(Some((255, 255, 255))), themes.light);
         assert_eq!(themes.pick(Some((22, 24, 26))), themes.dark);
         assert_eq!(themes.pick(None), themes.dark);
+    }
+
+    #[test]
+    fn a_bad_theme_in_the_config_only_warns() {
+        for yaml in ["/no/such/theme.yaml", "[one, two]", "{ light: day }", "3"] {
+            let choice: ThemeChoice = serde_norway::from_str(yaml).unwrap();
+            let setup = ThemeSetup::load(None, Some(&choice)).unwrap();
+            assert_eq!(setup.themes, Themes::default(), "{yaml}");
+            assert_eq!(setup.pane_arg, None, "{yaml}");
+            assert!(
+                setup.warning.unwrap().starts_with("Theme ignored: "),
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_theme_flag_is_an_error() {
+        let config = ThemeChoice::Name("default".to_string());
+        let flag = Some("/no/such/theme.yaml".to_string());
+        assert!(ThemeSetup::load(flag, Some(&config)).is_err());
+
+        let setup = ThemeSetup::load(None, Some(&config)).unwrap();
+        assert_eq!(setup.warning, None);
+        assert_eq!(setup.pane_arg.as_deref(), Some("default"));
     }
 
     #[test]

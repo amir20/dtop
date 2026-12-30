@@ -352,7 +352,7 @@ selected:
   fg: auto # each cell keeps its color
 popup:
   bg: black
-  fg: white
+  fg: auto # white, but details keep your terminal's text color on a dark terminal
   muted: gray
   selected_bg: darkgray
   selected_fg: white
@@ -373,6 +373,9 @@ logs:
   json_null: gray
 link: auto # links are underlined, with no color of their own
 ```
+
+A theme that can't be loaded stops `dtop` when you named it with `--theme`. Named in the config file,
+it only shows a warning, and `dtop` uses its built-in colors.
 
 A color is a name (`red`, `light_blue`, `darkgray`), a palette index (`0`–`255`) or a quoted hex value
 (`"#5eff6c"`). Names and indexes follow your terminal's palette, and hex values are exact. App logos keep
