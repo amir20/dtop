@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "dtop"
-version = "0.11.5"
+version = "0.12.0"
 dependencies = [
  "ansi-to-tui",
  "base64 0.23.1",

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.12.0] - 2027-01-02
+
+### Features
+
+- *(ui)* Add color themes with light and dark switching (#477)
+
+### Bug Fixes
+
+- Stale filtered rows, lost log history and other bugs, with less CPU on busy logs (#478)
+
 ## [0.11.5] - 2026-12-24
 
 ### Bug Fixes
